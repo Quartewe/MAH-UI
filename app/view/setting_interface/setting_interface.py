@@ -76,6 +76,8 @@ from app.view.setting_interface.widget.NoticeType import (
     SMTPNoticeType,
     WxPusherNoticeType,
     GotifyNoticeType,
+    WebhookNoticeType,
+    OneBotNoticeType,
     NoticeTimingDialog,
 )
 
@@ -619,6 +621,8 @@ class SettingInterface(QWidget):
         self.WxPusher_noticeTypeCard.clicked.connect(self._on_wxpusher_notice_clicked)
         self.QYWX_noticeTypeCard.clicked.connect(self._on_qywx_notice_clicked)
         self.gotify_noticeTypeCard.clicked.connect(self._on_gotify_notice_clicked)
+        self.webhook_noticeTypeCard.clicked.connect(self._on_webhook_notice_clicked)
+        self.onebot_noticeTypeCard.clicked.connect(self._on_onebot_notice_clicked)
         self.notice_timing_card.clicked.connect(self._on_notice_timing_clicked)
 
     def _setup_ui(self):
@@ -1546,30 +1550,37 @@ class SettingInterface(QWidget):
             parent=self.noticeGroup,
         )
 
+        self.webhook_noticeTypeCard = PrimaryPushSettingCard(
+            text=self.tr("Modify"), icon=FIF.SEND, title=self.tr("Webhook"),
+            content=(self.tr("Webhook Notification Enabled")
+                     if cfg.get(cfg.Notice_Webhook_status)
+                     else self.tr("Webhook Notification Disabled")),
+            parent=self.noticeGroup,
+        )
+
+        self.onebot_noticeTypeCard = PrimaryPushSettingCard(
+            text=self.tr("Modify"), icon=FIF.SEND, title=self.tr("OneBot"),
+            content=(self.tr("OneBot Notification Enabled")
+                     if cfg.get(cfg.Notice_OneBot_status)
+                     else self.tr("OneBot Notification Disabled")),
+            parent=self.noticeGroup,
+        )
+
         self.noticeGroup.addSettingCard(self.dingtalk_noticeTypeCard)
         self.noticeGroup.addSettingCard(self.lark_noticeTypeCard)
         self.noticeGroup.addSettingCard(self.SMTP_noticeTypeCard)
         self.noticeGroup.addSettingCard(self.WxPusher_noticeTypeCard)
         self.noticeGroup.addSettingCard(self.QYWX_noticeTypeCard)
         self.noticeGroup.addSettingCard(self.gotify_noticeTypeCard)
-
-        # 发送格式：纯文本 / HTML（影响如 SMTP 等支持 HTML 的渠道）
-        self.notice_format_card = ComboBoxSettingCard(
-            cfg.notice_send_format,
-            FIF.EDIT,
-            self.tr("Send Format"),
-            self.tr("Plain text or HTML for external notifications (e.g. email body)"),
-            texts=[self.tr("Plain text"), self.tr("HTML")],
-            parent=self.noticeGroup,
-        )
-        self.noticeGroup.addSettingCard(self.notice_format_card)
+        self.noticeGroup.addSettingCard(self.webhook_noticeTypeCard)
+        self.noticeGroup.addSettingCard(self.onebot_noticeTypeCard)
 
         # 是否随通知发送截图
         self.notice_send_screenshot_card = SwitchSettingCard(
             FIF.PHOTO,
             self.tr("Attach screenshot to notice"),
             self.tr(
-                "When enabled, a screenshot is captured and sent with notifications (e.g. as email attachment) if controller is available"
+                "When enabled and a controller is available, supported channels receive a screenshot; unsupported channels send the message body only"
             ),
             cfg.notice_send_screenshot,
             parent=self.noticeGroup,
@@ -2828,6 +2839,18 @@ class SettingInterface(QWidget):
                 content = self.tr("Gotify Notification Disabled")
             self.gotify_noticeTypeCard.setContent(content)
 
+        elif notice_type == "Webhook":
+            content = (self.tr("Webhook Notification Enabled")
+                       if cfg.get(cfg.Notice_Webhook_status)
+                       else self.tr("Webhook Notification Disabled"))
+            self.webhook_noticeTypeCard.setContent(content)
+
+        elif notice_type == "OneBot":
+            content = (self.tr("OneBot Notification Enabled")
+                       if cfg.get(cfg.Notice_OneBot_status)
+                       else self.tr("OneBot Notification Disabled"))
+            self.onebot_noticeTypeCard.setContent(content)
+
     def _on_dingtalk_notice_clicked(self):
         """处理钉钉通知卡片点击事件"""
         parent = self.window() or self
@@ -2870,6 +2893,16 @@ class SettingInterface(QWidget):
         dialog = GotifyNoticeType(parent)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._update_notice_card_status("Gotify")
+
+    def _on_webhook_notice_clicked(self):
+        dialog = WebhookNoticeType(self.window() or self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._update_notice_card_status("Webhook")
+
+    def _on_onebot_notice_clicked(self):
+        dialog = OneBotNoticeType(self.window() or self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._update_notice_card_status("OneBot")
 
     def _on_notice_timing_clicked(self):
         """处理通知时机设置卡片点击事件"""

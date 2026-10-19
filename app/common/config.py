@@ -238,6 +238,16 @@ class Config(QConfig):
     Notice_Gotify_token = ConfigItem("Notice", "Gotify_token", "")
     Notice_Gotify_priority = ConfigItem("Notice", "Gotify_priority", "0")
 
+    # 通用 Webhook 与 OneBot v11 HTTP API
+    Notice_Webhook_status = ConfigItem("Notice", "Webhook_status", False)
+    Notice_Webhook_url = ConfigItem("Notice", "Webhook_url", "")
+    Notice_Webhook_token = ConfigItem("Notice", "Webhook_token", "")
+    Notice_OneBot_status = ConfigItem("Notice", "OneBot_status", False)
+    Notice_OneBot_url = ConfigItem("Notice", "OneBot_url", "")
+    Notice_OneBot_token = ConfigItem("Notice", "OneBot_token", "")
+    Notice_OneBot_target_type = ConfigItem("Notice", "OneBot_target_type", "private")
+    Notice_OneBot_target_id = ConfigItem("Notice", "OneBot_target_id", "")
+
     when_start_up = ConfigItem("Notice", "when_start_up", False)
     # 通知时机配置，分别控制不同场景下的通知发送
     when_flow_started = ConfigItem("Notice", "when_flow_started", False)  # 任务流启动时
@@ -252,10 +262,6 @@ class Config(QConfig):
     when_post_task = ConfigItem("Notice", "when_post_task", True)  # 任务流完成时
     when_task_timeout = ConfigItem("Notice", "when_task_timeout", True)  # 任务超时
     when_task_finished = ConfigItem("Notice", "when_task_finished", False)  # 保留兼容性
-    # 外部通知发送格式：plain=纯文本，html=HTML（如邮件正文）
-    notice_send_format = OptionsConfigItem(
-        "Notice", "notice_send_format", "plain", OptionsValidator(["plain", "html"])
-    )
     # 是否随通知发送截图（任务流发送通知时若控制器可用则附带当前截图）
     notice_send_screenshot = ConfigItem(
         "Notice", "notice_send_screenshot", False, BoolValidator()

@@ -10,6 +10,7 @@ from qfluentwidgets import (
     PasswordLineEdit,
     SwitchButton,
     CheckBox,
+    ComboBox,
     SubtitleLabel,
 )
 
@@ -41,6 +42,7 @@ class BaseNoticeType(MessageBoxBase):
         signalBus.notice_finished.connect(self.notice_send_finished)
 
     def on_test(self):
+        self.save_fields()
         test_msg = {"title": "Test Title", "text": "Test Text"}
         try:
             send_thread.add_task(self.notice_type.lower(), test_msg, True)
@@ -73,6 +75,8 @@ class BaseNoticeType(MessageBoxBase):
             "qmsg": cfg.Notice_Qmsg_key,
             "QYWX": cfg.Notice_QYWX_key,
             "gotify": cfg.Notice_Gotify_token,
+            "webhook": cfg.Notice_Webhook_token,
+            "onebot": cfg.Notice_OneBot_token,
         }
         cfg_key = mapping.get(key_name)
         if cfg_key is None:
@@ -542,6 +546,149 @@ class GotifyNoticeType(BaseNoticeType):
         if self._validate_priority(show_hint=False):
             cfg.set(cfg.Notice_Gotify_priority, self.gotify_priority_input.text().strip())
         cfg.set(cfg.Notice_Gotify_status, self.gotify_status_switch.isChecked())
+
+
+class WebhookNoticeType(BaseNoticeType):
+    """通用 Webhook 通知配置对话框"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent, "Webhook")
+        self.add_fields()
+
+    def add_fields(self):
+        """添加 Webhook 相关的输入框"""
+        webhook_url_title = BodyLabel(self)
+        webhook_token_title = BodyLabel(self)
+        webhook_status_title = BodyLabel(self)
+        hint_label = BodyLabel(self)
+
+        self.webhook_url_input = LineEdit(self)
+        self.webhook_token_input = PasswordLineEdit(self)
+        self.webhook_status_switch = SwitchButton(self)
+
+        webhook_url_title.setText(self.tr("Webhook URL:"))
+        webhook_token_title.setText(self.tr("Bearer Token (optional):"))
+        webhook_status_title.setText(self.tr("Webhook Status:"))
+        hint_label.setText(
+            self.tr(
+                "POSTs JSON with text, HTML, Markdown, and optional base64 image fields. "
+                "If the endpoint rejects image JSON, MAH retries it as multipart form data. "
+                "Use for custom endpoints; prefer dedicated channels for Gotify/Lark/etc."
+            )
+        )
+        hint_label.setWordWrap(True)
+
+        self.webhook_url_input.setText(cfg.get(cfg.Notice_Webhook_url))
+        self.webhook_url_input.setPlaceholderText("https://example.com/hook")
+        self.webhook_token_input.setText(self.decode_key("webhook"))
+        self.webhook_status_switch.setChecked(cfg.get(cfg.Notice_Webhook_status))
+
+        col1 = QVBoxLayout()
+        col2 = QVBoxLayout()
+
+        col1.addWidget(webhook_url_title)
+        col1.addWidget(webhook_token_title)
+        col1.addWidget(webhook_status_title)
+
+        col2.addWidget(self.webhook_url_input)
+        col2.addWidget(self.webhook_token_input)
+        col2.addWidget(self.webhook_status_switch)
+
+        mainLayout = QHBoxLayout()
+        mainLayout.addLayout(col1)
+        mainLayout.addLayout(col2)
+
+        self.viewLayout.addLayout(mainLayout)
+        self.viewLayout.addWidget(hint_label)
+        self.webhook_url_input.textChanged.connect(self.save_fields)
+        self.webhook_token_input.textChanged.connect(self.save_fields)
+
+    def save_fields(self):
+        """保存 Webhook 相关的输入框"""
+        cfg.set(cfg.Notice_Webhook_url, self.webhook_url_input.text().strip())
+        cfg.set(
+            cfg.Notice_Webhook_token,
+            self.encrypt_key(self.webhook_token_input.text()),
+        )
+        cfg.set(cfg.Notice_Webhook_status, self.webhook_status_switch.isChecked())
+
+class OneBotNoticeType(BaseNoticeType):
+    """OneBot v11 HTTP 通知配置对话框"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent, "OneBot")
+        self.add_fields()
+
+    def add_fields(self):
+        """添加 OneBot 相关的输入框"""
+        url_title = BodyLabel(self)
+        token_title = BodyLabel(self)
+        target_type_title = BodyLabel(self)
+        target_id_title = BodyLabel(self)
+        status_title = BodyLabel(self)
+
+        self.onebot_url_input = LineEdit(self)
+        self.onebot_token_input = PasswordLineEdit(self)
+        self.onebot_target_type_combo = ComboBox(self)
+        self.onebot_target_id_input = LineEdit(self)
+        self.onebot_status_switch = SwitchButton(self)
+
+        url_title.setText(self.tr("OneBot HTTP API URL:"))
+        token_title.setText(self.tr("Access Token (optional):"))
+        target_type_title.setText(self.tr("Target Type:"))
+        target_id_title.setText(self.tr("Target ID:"))
+        status_title.setText(self.tr("OneBot Status:"))
+
+        self.onebot_target_type_combo.addItem(self.tr("Private"), userData="private")
+        self.onebot_target_type_combo.addItem(self.tr("Group"), userData="group")
+        self.onebot_url_input.setPlaceholderText("http://127.0.0.1:5700")
+        self.onebot_target_id_input.setPlaceholderText(self.tr("QQ or group number"))
+
+        self.onebot_url_input.setText(cfg.get(cfg.Notice_OneBot_url))
+        self.onebot_token_input.setText(self.decode_key("onebot"))
+        target_type = str(cfg.get(cfg.Notice_OneBot_target_type) or "private").strip().lower()
+        target_index = self.onebot_target_type_combo.findData(target_type)
+        if target_index >= 0:
+            self.onebot_target_type_combo.setCurrentIndex(target_index)
+        self.onebot_target_id_input.setText(cfg.get(cfg.Notice_OneBot_target_id))
+        self.onebot_status_switch.setChecked(cfg.get(cfg.Notice_OneBot_status))
+
+        col1 = QVBoxLayout()
+        col2 = QVBoxLayout()
+
+        col1.addWidget(url_title)
+        col1.addWidget(token_title)
+        col1.addWidget(target_type_title)
+        col1.addWidget(target_id_title)
+        col1.addWidget(status_title)
+
+        col2.addWidget(self.onebot_url_input)
+        col2.addWidget(self.onebot_token_input)
+        col2.addWidget(self.onebot_target_type_combo)
+        col2.addWidget(self.onebot_target_id_input)
+        col2.addWidget(self.onebot_status_switch)
+
+        main_layout = QHBoxLayout()
+        main_layout.addLayout(col1)
+        main_layout.addLayout(col2)
+
+        self.viewLayout.addLayout(main_layout)
+        self.onebot_url_input.textChanged.connect(self.save_fields)
+        self.onebot_token_input.textChanged.connect(self.save_fields)
+        self.onebot_target_type_combo.currentIndexChanged.connect(self.save_fields)
+        self.onebot_target_id_input.textChanged.connect(self.save_fields)
+
+    def save_fields(self):
+        """保存 OneBot 相关的输入框"""
+        target_type = self.onebot_target_type_combo.currentData() or "private"
+        cfg.set(cfg.Notice_OneBot_url, self.onebot_url_input.text().strip())
+        cfg.set(
+            cfg.Notice_OneBot_token,
+            self.encrypt_key(self.onebot_token_input.text()),
+        )
+        cfg.set(cfg.Notice_OneBot_target_type, str(target_type))
+        cfg.set(cfg.Notice_OneBot_target_id, self.onebot_target_id_input.text().strip())
+        cfg.set(cfg.Notice_OneBot_status, self.onebot_status_switch.isChecked())
 
 
 class NoticeTimingDialog(MessageBoxBase):
