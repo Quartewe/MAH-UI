@@ -8,6 +8,8 @@ from PySide6.QtWidgets import QVBoxLayout, QWidget
 from qfluentwidgets import CheckBox
 
 from app.utils.logger import logger
+from app.common.signal_bus import signalBus
+from app.core.utils.option_checkbox import clamp_checkbox_selection, get_checkbox_limits
 from .base import OptionItemBase
 
 
@@ -81,6 +83,7 @@ class CheckBoxOptionItem(OptionItemBase):
         default_case = self.config.get("default_case", [])
         if isinstance(default_case, str):
             default_case = [default_case]
+        default_case = clamp_checkbox_selection(default_case, self.config)
 
         for cb in self._checkbox_widgets:
             name = self._checkbox_name_map[cb]
@@ -94,7 +97,19 @@ class CheckBoxOptionItem(OptionItemBase):
 
     def _on_checkbox_changed(self, _state: int):
         """任一多选框状态改变"""
+        selected = self._collect_selected_names()
+        minimum, maximum = get_checkbox_limits(self.config)
+        if maximum is not None and len(selected) > maximum:
+            sender = self.sender()
+            if sender in self._checkbox_widgets:
+                sender.blockSignals(True)
+                sender.setChecked(False)
+                sender.blockSignals(False)
+            signalBus.info_bar_requested.emit("warning", self.tr("You can select at most {} items").format(maximum))
+            return
         self.current_value = self._collect_selected_names()
+        if len(self.current_value) < minimum:
+            signalBus.info_bar_requested.emit("warning", self.tr("Please select at least {} items").format(minimum))
         self._update_children_for_checkbox()
         self.option_changed.emit(self.key, self.current_value)
 
@@ -167,7 +182,7 @@ class CheckBoxOptionItem(OptionItemBase):
             logger.warning(f"checkbox 值类型不正确: {type(value)}, 值: {value}")
             return
 
-        value_set = set(str(v) for v in value)
+        value_set = set(clamp_checkbox_selection(value, self.config))
 
         for cb in self._checkbox_widgets:
             name = self._checkbox_name_map[cb]

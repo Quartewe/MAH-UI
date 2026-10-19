@@ -288,6 +288,10 @@ class OptionService:
             if children:
                 field_config["children"] = children
 
+        elif option_type == "hotkey":
+            field_config["type"] = "hotkey"
+            field_config["hotkeys"] = [dict(item) for item in option_def.get("hotkeys", [])]
+
         elif option_type == "input":
             inputs_source = option_def.get("inputs", [])
             inputs = [dict(item) for item in inputs_source]
@@ -331,6 +335,10 @@ class OptionService:
         else:
             # 默认类型为combobox；checkbox 类型也走同样的逻辑
             field_config["type"] = option_type if option_type == "checkbox" else "combobox"
+            if option_type == "checkbox":
+                for limit in ("min_count", "max_count"):
+                    if limit in option_def:
+                        field_config[limit] = option_def[limit]
             options = []
             children = {}
 

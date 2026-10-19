@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFrame
 from qfluentwidgets import BodyLabel, SwitchButton
 from app.utils.logger import logger
+from app.core.utils.option_secret import decrypt_option_tree, encrypt_option_tree
 from app.core.utils.option_binding import (
     BINDING_ACTIVE_KEY,
     binding_value_key,
@@ -80,6 +81,7 @@ class OptionFormWidget(QWidget):
         :param config: 可选的初始配置字典
         """
         self.form_structure = form_structure
+        config = decrypt_option_tree(config or {}, self.form_structure)
         self._task_config_snapshot = deepcopy(config or {})
         
         # 清空现有的选项项
@@ -230,6 +232,7 @@ class OptionFormWidget(QWidget):
         
         :param config: 配置字典
         """
+        config = decrypt_option_tree(config or {}, self.form_structure)
         self._task_config_snapshot = deepcopy(config or {})
         self._sync_binding_global_switches(config)
         config = self._prepare_config_for_binding(config)
@@ -298,10 +301,10 @@ class OptionFormWidget(QWidget):
                     self._apply_children_config(child_widget, children_config)
             else:
                 # 如果字典不包含 value 字段，可能是输入框的值（inputs 类型）
-                if child_widget.config_type in ["lineedit", "input", "inputs"]:
+                if child_widget.config_type in ["lineedit", "input", "inputs", "hotkey"]:
                     child_widget.set_value(child_config)
                 else:
-                    logger.warning(f"子选项类型 {child_widget.config_type} 不应该接收字典值: {child_config}")
+                    logger.warning("子选项类型 %s 不应该接收字典值", child_widget.config_type)
         else:
             child_widget.set_value(child_config)
 
@@ -325,7 +328,7 @@ class OptionFormWidget(QWidget):
         1. config_key 是 option_value（如 "自行输入角色名"）
         2. config_key 是旧格式的内部 key（如 "选择A级角色_child_自行输入角色名_输入A级角色名_0"）
         3. config_key 是 child_name（如 "输入A级角色名"）
-        会跳过标记为 hidden 的子选项。
+        隐藏子选项也恢复保存值，可见性由父选项的当前 case 决定。
         """
         if not children_config:
             return
@@ -333,11 +336,6 @@ class OptionFormWidget(QWidget):
         child_definitions = option_item.config.get("children", {})
 
         for config_key, child_cfg in children_config.items():
-            # 跳过标记为 hidden 的子选项（hidden=True）
-            if isinstance(child_cfg, dict) and child_cfg.get("hidden", False):
-                logger.debug(f"跳过隐藏的子选项: option_key={option_item.key}, config_key={config_key}")
-                continue
-            
             option_value = None
             child_widget = None
             
@@ -358,7 +356,7 @@ class OptionFormWidget(QWidget):
                     option_value, child_widget = result
 
             if option_value and child_cfg:
-                # 如果 child_cfg 是字典且包含 hidden 字段（但 hidden=False），移除 hidden 字段后应用
+                # hidden 是持久化可见性标记，不属于控件的输入值。
                 if isinstance(child_cfg, dict) and "hidden" in child_cfg:
                     # 移除 hidden 字段，保留其他配置
                     actual_cfg = {k: v for k, v in child_cfg.items() if k != "hidden"}
@@ -400,7 +398,7 @@ class OptionFormWidget(QWidget):
             if source_key not in result:
                 self._task_config_snapshot.pop(source_key, None)
         
-        return result
+        return encrypt_option_tree(result, self.form_structure)
     
     def get_simple_options(self) -> Dict[str, Any]:
         """

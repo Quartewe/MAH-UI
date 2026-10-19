@@ -1,4 +1,5 @@
 import jsonc
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -6,6 +7,7 @@ from typing import Any, Callable, Dict, List, Optional
 from app.utils.logger import logger
 from app.common.constants import _RESOURCE_, _CONTROLLER_, POST_ACTION, PRE_CONFIGURATION
 from app.core.Item import ConfigItem, TaskItem, CoreSignalBus
+from app.core.utils.option_secret import encrypt_option_tree
 
 
 class ConfigLoadError(RuntimeError):
@@ -93,6 +95,13 @@ class JsonConfigRepository:
     def save_config(self, config_id: str, config_data: Dict[str, Any]) -> bool:
         """保存子配置"""
         try:
+            # Finish password conversion before opening the existing file.
+            config_data = deepcopy(config_data)
+            for task in config_data.get("tasks", []):
+                if isinstance(task, dict) and isinstance(task.get("task_option"), dict):
+                    task["task_option"] = encrypt_option_tree(
+                        task["task_option"], self.interface.get("option", {})
+                    )
             config_file = self.configs_dir / f"{config_id}.json"
             with open(config_file, "w", encoding="utf-8") as f:
                 jsonc.dump(config_data, f, indent=4, ensure_ascii=False)

@@ -11,6 +11,9 @@
 
 from typing import Dict, Any, List, Optional
 from app.utils.logger import logger
+from app.core.utils.hotkey_keycode import hotkey_key_to_code, resolve_controller_type, split_hotkey_combo
+from app.core.utils.option_secret import decrypt_input_values
+from app.core.utils.option_checkbox import validate_checkbox_selection
 from app.core.utils.option_binding import (
     ENTRY_RESERVED_KEYS,
     get_binding_active_map,
@@ -124,6 +127,8 @@ def get_controller_option_pipeline_override(
         return {}
 
     controller_type = controller_task_option.get("controller_type")
+    if isinstance(controller_type, dict):
+        controller_type = controller_type.get("value")
     if not controller_type:
         return {}
 
@@ -154,15 +159,18 @@ def get_controller_option_pipeline_override(
     for option_name, option_value in controller_options.items():
         # 只处理控制器定义中声明的选项
         if option_name in controller_option_names:
-            _process_option_recursive(
-                options, option_name, option_value, merged_override
+            _process_task_option_value(
+                options, controller_options, option_name, option_value,
+                get_binding_active_map(controller_options), merged_override,
+                resolve_controller_type(interface, controller_type),
             )
 
     return merged_override
 
 
 def get_pipeline_override_from_task_option(
-    interface: Dict[str, Any], task_options: Dict[str, Any], task_id: Optional[str] = None
+    interface: Dict[str, Any], task_options: Dict[str, Any], task_id: Optional[str] = None,
+    controller_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     """从任务选项中提取 pipeline_override
 
@@ -212,16 +220,18 @@ def get_pipeline_override_from_task_option(
         if "global_options" in task_options:
             global_options = task_options["global_options"]
             for option_name, option_value in global_options.items():
-                _process_option_recursive(
-                    options, option_name, option_value, merged_override
+                _process_task_option_value(
+                    options, global_options, option_name, option_value,
+                    get_binding_active_map(global_options), merged_override, controller_type
                 )
 
         # 2. 再处理 resource_options（优先级高于 global_options）
         if "resource_options" in task_options:
             resource_options = task_options["resource_options"]
             for option_name, option_value in resource_options.items():
-                _process_option_recursive(
-                    options, option_name, option_value, merged_override
+                _process_task_option_value(
+                    options, resource_options, option_name, option_value,
+                    get_binding_active_map(resource_options), merged_override, controller_type
                 )
     else:
         # 非 Resource 任务，按原来的逻辑处理所有选项
@@ -243,6 +253,7 @@ def get_pipeline_override_from_task_option(
                 option_value,
                 binding_active,
                 merged_override,
+                controller_type,
             )
 
     return merged_override
@@ -255,8 +266,14 @@ def _process_task_option_value(
     option_value: Any,
     binding_active: Dict[str, Any],
     merged_override: Dict[str, Any],
+    controller_type: Optional[str] = None,
 ) -> None:
-    if isinstance(option_value, list):
+    plain_checkbox_list = (
+        options.get(option_name, {}).get("type") == "checkbox"
+        and isinstance(option_value, list)
+        and all(isinstance(item, str) for item in option_value)
+    )
+    if isinstance(option_value, list) and not plain_checkbox_list:
         entries = normalize_target_entries(option_value)
         active_entry = select_active_entry(entries, binding_active.get(option_name))
         if not active_entry:
@@ -264,7 +281,7 @@ def _process_task_option_value(
             return
 
         _process_option_recursive(
-            options, option_name, active_entry, merged_override
+            options, option_name, active_entry, merged_override, controller_type
         )
 
         for nested_name, nested_value in active_entry.items():
@@ -275,11 +292,11 @@ def _process_task_option_value(
             ):
                 continue
             _process_option_recursive(
-                options, nested_name, nested_value, merged_override
+                options, nested_name, nested_value, merged_override, controller_type
             )
         return
 
-    _process_option_recursive(options, option_name, option_value, merged_override)
+    _process_option_recursive(options, option_name, option_value, merged_override, controller_type)
 
 
 def _process_option_recursive(
@@ -287,6 +304,7 @@ def _process_option_recursive(
     option_name: str,
     option_value: Any,
     merged_override: Dict[str, Any],
+    controller_type: Optional[str] = None,
     *,
     active_from_parent: bool = False,
 ) -> None:
@@ -318,7 +336,7 @@ def _process_option_recursive(
     )
 
     # 获取该选项的 pipeline_override
-    option_override = _get_option_pipeline_override(options, option_name, actual_value)
+    option_override = _get_option_pipeline_override(options, option_name, actual_value, controller_type)
 
     # 深度合并
     _deep_merge_dict(merged_override, option_override)
@@ -350,6 +368,7 @@ def _process_option_recursive(
                 actual_option_name,
                 child_data,
                 merged_override,
+                controller_type,
                 active_from_parent=active_child_options is not None,
             )
 
@@ -375,12 +394,12 @@ def _extract_option_value_and_children(
     # 检查是否是复杂格式（包含 value 字段）
     if "value" in option_value:
         actual_value = option_value["value"]
-        if isinstance(option_config, dict) and option_config.get("type") == "input":
+        if isinstance(option_config, dict) and option_config.get("type") in ("input", "hotkey"):
             # Bound options saved by older versions can contain both a wrapped
             # value and newer direct fields. Direct fields reflect the latest UI.
             input_names = {
                 item.get("name")
-                for item in option_config.get("inputs", [])
+                for item in option_config.get("inputs", option_config.get("hotkeys", []))
                 if isinstance(item, dict) and item.get("name")
             }
             direct_values = {
@@ -459,7 +478,8 @@ def _get_active_child_option_names(
 
 
 def _get_option_pipeline_override(
-    options: Dict[str, Any], option_name: str, option_value: str | Dict[str, Any]
+    options: Dict[str, Any], option_name: str, option_value: str | Dict[str, Any],
+    controller_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     """获取指定选项的 pipeline_override"""
     if option_name not in options:
@@ -484,6 +504,10 @@ def _get_option_pipeline_override(
             logger.error(f"Input 选项值必须是字典，实际类型: {type(option_value)}")
             return {}
         return _get_input_pipeline_override(option_config, option_value)
+    elif option_type == "hotkey":
+        if not isinstance(option_value, dict):
+            raise ValueError("Hotkey option value must be a field mapping")
+        return _get_hotkey_pipeline_override(option_config, option_value, controller_type)
     else:
         logger.warning(f"未知的选项类型: {option_type}")
         return {}
@@ -544,6 +568,7 @@ def _get_checkbox_pipeline_override(
     Returns:
         合并后的 pipeline_override
     """
+    validate_checkbox_selection(selected_names, option_config)
     cases = option_config.get("cases", [])
     selected_set = set(selected_names)
     merged: Dict[str, Any] = {}
@@ -570,6 +595,8 @@ def _get_input_pipeline_override(
 
     result = copy.deepcopy(base_override)
 
+    input_values = decrypt_input_values(option_config, input_values)
+
     # 替换占位符
     result = _replace_placeholders(result, input_values)
 
@@ -577,6 +604,67 @@ def _get_input_pipeline_override(
     result = _convert_types(result, option_config, input_values)
 
     return result
+
+
+def _get_hotkey_pipeline_override(
+    option_config: Dict[str, Any],
+    hotkey_values: Dict[str, Any],
+    controller_type: Optional[str],
+) -> Dict[str, Any]:
+    """将 hotkey 占位符替换为当前控制器使用的整数键码。"""
+    import copy
+
+    placeholder_values: Dict[str, int] = {}
+    hotkeys = option_config.get("hotkeys", [])
+    for hotkey_config in hotkeys:
+        if not isinstance(hotkey_config, dict):
+            continue
+        hotkey_name = hotkey_config.get("name")
+        if not hotkey_name:
+            continue
+
+        hotkey_value = hotkey_values.get(
+            hotkey_name, hotkey_config.get("default", "")
+        )
+        primary, modifiers = split_hotkey_combo(str(hotkey_value or ""))
+
+        def _resolve(key_name: str) -> int:
+            if not key_name:
+                return 0
+            return hotkey_key_to_code(key_name, controller_type) or 0
+
+        primary_code = _resolve(primary)
+        modifier1_code = _resolve(modifiers[0] if modifiers else "")
+        modifier2_code = _resolve(modifiers[1] if len(modifiers) > 1 else "")
+        placeholder_values[f"{{{hotkey_name}}}"] = primary_code
+        placeholder_values[f"{{{hotkey_name}.primary}}"] = primary_code
+        placeholder_values[f"{{{hotkey_name}.modifier1}}"] = modifier1_code
+        placeholder_values[f"{{{hotkey_name}.modifier2}}"] = modifier2_code
+        # 兼容早期文档中将字段后缀写在右花括号外的形式。
+        placeholder_values[f"{{{hotkey_name}}}.primary"] = primary_code
+        placeholder_values[f"{{{hotkey_name}}}.modifier1"] = modifier1_code
+        placeholder_values[f"{{{hotkey_name}}}.modifier2"] = modifier2_code
+
+    ordered_placeholders = sorted(
+        placeholder_values.items(), key=lambda item: len(item[0]), reverse=True
+    )
+
+    def replace_recursive(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: replace_recursive(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [replace_recursive(item) for item in value]
+        if isinstance(value, str):
+            if value in placeholder_values:
+                return placeholder_values[value]
+            result = value
+            for placeholder, key_code in ordered_placeholders:
+                result = result.replace(placeholder, str(key_code))
+            return result
+        return value
+
+    result = replace_recursive(copy.deepcopy(option_config.get("pipeline_override", {})))
+    return result if isinstance(result, dict) else {}
 
 
 def _replace_placeholders(
@@ -650,7 +738,7 @@ def _convert_value_type(value, pipeline_type: str):
         else:  # string
             return str(value)
     except (ValueError, TypeError) as e:
-        logger.warning(f"类型转换失败: {value} -> {pipeline_type}, 错误: {e}")
+        logger.warning("输入字段类型转换失败，目标类型: %s", pipeline_type)
         return value
 
 

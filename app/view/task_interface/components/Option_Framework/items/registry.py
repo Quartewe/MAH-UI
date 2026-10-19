@@ -90,6 +90,9 @@ class OptionItemRegistry:
             else:
                 type_name = "inputs"
 
+        if type_name == "input" and len(config.get("inputs", [])) > 1:
+            type_name = "inputs"
+
         # 获取对应的类
         item_class = cls._registry.get(type_name)
 
@@ -150,6 +153,7 @@ def register_default_types():
     from .inputs import InputsOptionItem
     from .checkbox import CheckBoxOptionItem
     from .show import ShowOptionItem
+    from .hotkey import HotkeyOptionItem
 
     OptionItemRegistry.register("combobox", ComboBoxOptionItem)
     OptionItemRegistry.register("select", ComboBoxOptionItem)  # select 是 combobox 的别名
@@ -159,6 +163,7 @@ def register_default_types():
     OptionItemRegistry.register("lineedit", InputOptionItem)  # lineedit 向后兼容
     OptionItemRegistry.register("checkbox", CheckBoxOptionItem)
     OptionItemRegistry.register("show", ShowOptionItem)
+    OptionItemRegistry.register("hotkey", HotkeyOptionItem)
 
     logger.debug("\u5df2\u6ce8\u518c\u9ed8\u8ba4\u9009\u9879\u7c7b\u578b: combobox, select, switch, input, inputs, lineedit, checkbox, show")
 

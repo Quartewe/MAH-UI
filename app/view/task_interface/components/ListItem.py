@@ -37,6 +37,7 @@ from qfluentwidgets import (
 from app.core.Item import TaskItem, ConfigItem
 from app.common.constants import _RESOURCE_, _CONTROLLER_, POST_ACTION
 from app.core.core import ServiceCoordinator
+from app.core.utils.option_secret import mask_option_tree
 from app.core.utils.option_binding import (
     ENTRY_RESERVED_KEYS,
     get_binding_active_map,
@@ -744,6 +745,11 @@ class TaskListItem(BaseListItem):
                 # 只提取当前选择的选项值（必须有 value 字段）
                 option_value = value.get("value")
                 if option_value is not None:
+                    # Select the active binding entry using its original value;
+                    # only the value rendered in the summary is masked.
+                    summary_value = mask_option_tree(
+                        {key: {"value": option_value}}, interface_options or {}
+                    )[key]["value"]
                     # 尝试从 interface 获取选项的 label（用于显示）
                     display_value = None
                     if interface_options and key in interface_options:
@@ -783,11 +789,11 @@ class TaskListItem(BaseListItem):
 
                     # 如果没找到 label，使用原始值
                     if display_value is None:
-                        display_value = str(option_value)
+                        display_value = str(summary_value)
 
                     # 如果 value 是字典（如 {"角色名": "破晓"}），提取其中的值
-                    if isinstance(option_value, dict):
-                        for sub_value in option_value.values():
+                    if isinstance(summary_value, dict):
+                        for sub_value in summary_value.values():
                             if sub_value and str(sub_value).strip():
                                 result.append(str(sub_value).strip())
                     else:
@@ -808,6 +814,7 @@ class TaskListItem(BaseListItem):
                         children_def = option_def.get("children", {})
                         if (
                             isinstance(children_def, dict)
+                            and isinstance(option_value, (str, int, bool))
                             and option_value in children_def
                         ):
                             # children_def[option_value] 可能是一个选项定义列表或字典
@@ -838,8 +845,11 @@ class TaskListItem(BaseListItem):
                     )
             else:
                 # 直接是值的情况（简单格式）- 这种情况表示当前选择的选项
-                if value and str(value).strip():
-                    result.append(str(value).strip())
+                summary_value = mask_option_tree(
+                    {key: value}, interface_options or {}
+                )[key]
+                if summary_value and str(summary_value).strip():
+                    result.append(str(summary_value).strip())
 
         return result
 

@@ -5,6 +5,9 @@ from app.utils.logger import logger
 from app.core.service.Config_Service import ConfigService
 from app.core.Item import TaskItem, CoreSignalBus
 from app.common.constants import _RESOURCE_, _CONTROLLER_
+from app.core.utils.option_secret import encrypt_option_tree, strip_password_fields_from_preset
+from app.core.utils.option_checkbox import clamp_checkbox_selection
+from app.core.utils.hotkey_keycode import resolve_controller_type
 from app.core.utils.option_binding import (
     BINDING_ACTIVE_KEY,
     get_active_target_entry,
@@ -226,7 +229,9 @@ class TaskService:
 
         for option_key, preset_value in preset_option.items():
             if option_key not in task.task_option:
-                # 该选项在当前任务中不存在，跳过
+                self._apply_nested_preset(
+                    task.task_option, option_key, preset_value, interface_options
+                )
                 continue
 
             option_template = interface_options.get(option_key, {})
@@ -247,6 +252,7 @@ class TaskService:
             if option_type == "checkbox":
                 # checkbox 类型：preset_value 应为 string[]（case.name 数组）
                 if isinstance(preset_value, list):
+                    preset_value = clamp_checkbox_selection(preset_value, option_template)
                     current_option["value"] = list(preset_value)
                     # 更新 children 的 hidden 状态
                     self._update_children_visibility_checkbox(
@@ -260,12 +266,14 @@ class TaskService:
                     self._update_children_visibility_select(
                         current_option, preset_value, option_key, option_template, interface_options
                     )
-            elif option_type == "input":
+            elif option_type in ("input", "hotkey"):
                 # input 类型：preset_value 应为 record<string, string>
                 if isinstance(preset_value, dict):
                     if not isinstance(current_option.get("value"), dict):
                         current_option["value"] = {}
-                    current_option["value"].update(preset_value)
+                    current_option["value"].update(
+                        strip_password_fields_from_preset(option_template, preset_value)
+                    )
 
             if is_bound_target_array and current_option_array is not None:
                 task.task_option[option_key] = upsert_entry_by_value(
@@ -274,6 +282,41 @@ class TaskService:
                 active_map = get_binding_active_map(task.task_option)
                 active_map[option_key] = current_option.get("value")
                 task.task_option[BINDING_ACTIVE_KEY] = active_map
+
+    def _apply_nested_preset(self, tree, option_key, preset_value, interface_options):
+        """Apply a field preset to children and the active binding bucket only."""
+        from types import SimpleNamespace
+
+        if not isinstance(tree, dict):
+            return
+        for key, payload in list(tree.items()):
+            if key.startswith("_") or key in {"value", "hidden"}:
+                continue
+            legacy_match = (
+                "_child_" in key and key.rpartition("_")[2].isdigit()
+                and key.rpartition("_")[0].endswith("_" + option_key)
+            )
+            if key == option_key or legacy_match:
+                holder = SimpleNamespace(task_option={option_key: payload})
+                self._apply_preset_option(
+                    holder, {option_key: preset_value}, interface_options
+                )
+                tree[key] = holder.task_option[option_key]
+                continue
+            if isinstance(payload, list):
+                active = get_active_target_entry(tree, key)
+                if active is not None:
+                    self._apply_nested_preset(active, option_key, preset_value, interface_options)
+                    tree[key] = upsert_entry_by_value(payload, active)
+            elif isinstance(payload, dict):
+                # Wrapped values are field maps, not option subtrees.
+                nested = {name: value for name, value in payload.items()
+                          if name not in {"value", "hidden", "children"}}
+                self._apply_nested_preset(nested, option_key, preset_value, interface_options)
+                payload.update(nested)
+                self._apply_nested_preset(
+                    payload.get("children"), option_key, preset_value, interface_options
+                )
 
     def _update_children_visibility_select(
         self,
@@ -542,15 +585,20 @@ class TaskService:
             option_key: str, option_template: dict
         ) -> Any:
             """递归生成选项默认值"""
+            if option_template.get("type") == "hotkey":
+                return {"value": {item["name"]: str(item.get("default", ""))
+                                  for item in option_template.get("hotkeys", []) if item.get("name")}}
             inputs = option_template.get("inputs")
             if isinstance(inputs, list) and inputs:
                 nested_values: dict[str, Any] = {}
                 for input_config in inputs:
                     input_name = input_config.get("name")
                     default_value = input_config.get("default", "")
+                    if input_config.get("password"):
+                        default_value = ""
                     pipeline_type = input_config.get("pipeline_type", "string")
 
-                    if pipeline_type == "int":
+                    if pipeline_type == "int" and not input_config.get("password"):
                         try:
                             default_value = int(default_value) if default_value else 0
                         except (ValueError, TypeError):
@@ -569,6 +617,7 @@ class TaskService:
                     default_case_names = option_template.get("default_case", [])
                     if isinstance(default_case_names, str):
                         default_case_names = [default_case_names]
+                    default_case_names = clamp_checkbox_selection(default_case_names, option_template)
                     # 如果没有指定 default_case，默认不选中任何项
                     selected_case_names_set = set(default_case_names)
                     option_result: dict[str, Any] = {"value": list(default_case_names)}
@@ -706,7 +755,7 @@ class TaskService:
         if not is_base_task_name:
             task_default_option["_speedrun_config"] = self.build_speedrun_config(task_name)
 
-        return task_default_option
+        return encrypt_option_tree(task_default_option, interface_options)
 
     def gen_default_option(self) -> dict[str, dict[str, dict]]:
         """生成所有任务的默认选项映射"""
@@ -741,6 +790,8 @@ class TaskService:
             incoming = task_data
         else:
             incoming = TaskItem.from_dict(task_data)
+
+        incoming.task_option = encrypt_option_tree(incoming.task_option, self.interface.get("option", {}))
 
         # 查找并更新任务
         task_updated = False
@@ -862,6 +913,8 @@ class TaskService:
             return False
 
         # build a map for quick replace
+        for task in tasks:
+            task.task_option = encrypt_option_tree(task.task_option, self.interface.get("option", {}))
         id_to_task = {t.item_id: t for t in tasks}
 
         replaced = set()
@@ -967,8 +1020,13 @@ class TaskService:
             get_pipeline_override_from_task_option,
         )
 
+        controller = self.get_task(_CONTROLLER_)
+        controller_name = controller.task_option.get("controller_type") if controller else None
+        if isinstance(controller_name, dict):
+            controller_name = controller_name.get("value")
         option_pipeline_override = get_pipeline_override_from_task_option(
-            self.interface, task.task_option, task.item_id
+            self.interface, task.task_option, task.item_id,
+            controller_type=resolve_controller_type(self.interface, controller_name),
         )
 
         # 深度合并：任务级 pipeline_override + 选项级 pipeline_override

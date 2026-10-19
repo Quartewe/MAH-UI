@@ -876,11 +876,19 @@ class TaskFlowRunner(QObject):
         controller_option_dict = (
             controller_option if isinstance(controller_option, dict) else {}
         )
+        from app.core.utils.hotkey_keycode import resolve_controller_type
+
+        controller_name = controller_option_dict.get("controller_type")
+        if isinstance(controller_name, dict):
+            controller_name = controller_name.get("value")
 
         self._default_pipeline_override = get_pipeline_override_from_task_option(
             self.task_service.interface,
             resource_option_dict,
             _RESOURCE_,
+            controller_type=resolve_controller_type(
+                self.task_service.interface, controller_name
+            ),
         )
         controller_override = get_controller_option_pipeline_override(
             self.task_service.interface,
@@ -1421,7 +1429,7 @@ class TaskFlowRunner(QObject):
                 return "skipped"
 
         raw_info = self.task_service.get_task_execution_info(task_id)
-        logger.info(f"任务 '{task.name}' 的执行信息: {raw_info}")
+        logger.info("任务 '%s' 执行信息已生成: %s", task.name, raw_info is not None)
         if raw_info is None:
             logger.error(f"无法获取任务 '{task.name}' 的执行信息")
             return

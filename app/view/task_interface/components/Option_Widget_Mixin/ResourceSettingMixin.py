@@ -8,6 +8,11 @@ from PySide6.QtWidgets import QVBoxLayout
 
 from app.utils.logger import logger
 from app.core.core import ServiceCoordinator
+from app.core.utils.option_binding import (
+    BINDING_ACTIVE_KEY,
+    get_binding_active_map,
+    iter_binding_sources,
+)
 from app.view.task_interface.components.Option_Framework.OptionFormWidget import OptionFormWidget
 
 
@@ -645,6 +650,17 @@ class ResourceSettingMixin:
                     if len(v) == 1 and "value" in v:
                         v = v["value"]
                 option_config[k] = v
+
+        binding_targets = {
+            target for _source, target in iter_binding_sources(form_structure)
+        }
+        active_map = {
+            target: value
+            for target, value in get_binding_active_map(resource_options).items()
+            if target in binding_targets and target in option_config
+        }
+        if active_map:
+            option_config[BINDING_ACTIVE_KEY] = active_map
         
         # 创建或更新选项表单组件
         if self.resource_option_form_widget is None:
@@ -716,6 +732,7 @@ class ResourceSettingMixin:
             if self.resource_option_form_widget is None:
                 return
             
+            self.resource_option_form_widget.prepare_binding_for_change(key)
             all_options = self.resource_option_form_widget.get_options()
             
             # 获取当前资源的选项列表（用于验证哪些选项应该被保留）
@@ -732,6 +749,17 @@ class ResourceSettingMixin:
                 k: v for k, v in all_options.items() 
                 if k in resource_option_names
             }
+            binding_sources = list(iter_binding_sources(
+                self.resource_option_form_widget.form_structure
+            ))
+            binding_targets = {target for _source, target in binding_sources}
+            active_map = {
+                target: active_value
+                for target, active_value in get_binding_active_map(all_options).items()
+                if target in binding_targets
+            }
+            if active_map:
+                resource_options[BINDING_ACTIVE_KEY] = active_map
             
             # 保存到 Resource 任务的 task_option
             from app.common.constants import _RESOURCE_
@@ -780,8 +808,18 @@ class ResourceSettingMixin:
                                 if len(existing_resource_options[option_name]) == 1 and "value" in existing_resource_options[option_name]:
                                     existing_resource_options[option_name] = existing_resource_options[option_name]["value"]
                 
+                # 本地 source 已移动到 target 桶内，根值不能继续覆盖桶值。
+                for source_key, _target_key in binding_sources:
+                    if source_key not in resource_options:
+                        existing_resource_options.pop(source_key, None)
+
+                # 当前表单只包含当前资源，其他资源的活动桶身份继续保留。
+                merged_active = get_binding_active_map(existing_resource_options)
+                merged_active.update(get_binding_active_map(resource_options))
                 # 更新当前资源的选项值到 resource_options 字段（覆盖隐藏的选项）
                 existing_resource_options.update(resource_options)
+                if merged_active:
+                    existing_resource_options[BINDING_ACTIVE_KEY] = merged_active
                 resource_task.task_option["resource_options"] = existing_resource_options
                 
                 # 确保不包含不应该保存到 Resource 任务的字段
@@ -805,8 +843,12 @@ class ResourceSettingMixin:
                 
                 # 如果当前选中的是 Resource 任务，同时更新 OptionService 的 current_options
                 if option_service.current_task_id == _RESOURCE_:
-                    # 更新 OptionService 的本地选项字典
-                    option_service.current_options.update(resource_options)
+                    # 保持与 Resource 任务相同的嵌套结构，避免重新引入旧根选项。
+                    for option_name in all_resource_option_names:
+                        option_service.current_options.pop(option_name, None)
+                    option_service.current_options["resource_options"] = (
+                        resource_task.task_option["resource_options"]
+                    )
                     # 触发选项更新信号（用于通知UI更新）
                     option_service.signal_bus.option_updated.emit(resource_options)
         except Exception as e:
