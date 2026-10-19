@@ -1391,6 +1391,11 @@ class ConfigListItem(BaseListItem):
         copy_action.triggered.connect(self._copy_config_id)
         menu.addAction(copy_action)
 
+        share_action = Action(FIF.SHARE, "配置分享 / Share configuration")
+        share_action.setEnabled(not self._locked)
+        share_action.triggered.connect(self._share_config)
+        menu.addAction(share_action)
+
         menu.popup(event.globalPos())
         event.accept()
 
@@ -1443,3 +1448,9 @@ class ConfigListItem(BaseListItem):
         if not config_id:
             return
         QGuiApplication.clipboard().setText(str(config_id))
+
+    def _share_config(self):
+        if self._locked or not self.service_coordinator:
+            return
+        from app.view.task_interface.components.ConfigShareDialog import ConfigShareDialog
+        ConfigShareDialog(self.service_coordinator, self.item.item_id, self.window()).exec()

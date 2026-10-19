@@ -276,6 +276,27 @@ class ConfigService:
         """更新配置"""
         return self.save_config(config_id, config_data)
 
+    def create_shared_config(self, source: ConfigItem, payload, interface: dict) -> ConfigItem:
+        """Append one validated share, retaining this installation's base tasks."""
+        from copy import deepcopy
+        from app.utils.config_share import normalize_import_options, validate_tasks
+
+        validate_tasks(payload, interface)
+        definitions = {task["name"]: task for task in interface.get("task", [])}
+        tasks = deepcopy([task for task in source.tasks if task.is_base_task()])
+        for task in tasks:
+            if task.item_id == _RESOURCE_ and payload.resource_name:
+                task.task_option["resource"] = payload.resource_name
+        tasks.extend(TaskItem(
+            name=entry["name"], item_id=TaskItem.generate_id(bool(definitions[entry["name"]].get("spt"))),
+            is_checked=entry.get("is_checked", True), task_option=normalize_import_options(entry.get("task_option", {}), definitions[entry["name"]], interface),
+            is_special=bool(definitions[entry["name"]].get("spt")),
+        ) for entry in payload.tasks)
+        config = ConfigItem(payload.name, ConfigItem.generate_id(), tasks, list(definitions), source.bundle)
+        if not self.save_config(config.item_id, config):
+            raise OSError("Could not save imported configuration")
+        return config
+
     def delete_config(self, config_id: str) -> bool:
         """删除配置（禁止删除最后一个配置）"""
         if self._main_config is None:
