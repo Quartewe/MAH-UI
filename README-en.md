@@ -146,7 +146,7 @@ When embedded mode is enabled, the system will automatically:
 
 ## License
 
-**MFW-PyQt6** is open source under **[GPL-3.0 License](./LICENSE)**.
+**MFW-PyQt6** is open source under **[AGPL-3.0 License](./LICENSE)**.
 
 ## Acknowledgments
 

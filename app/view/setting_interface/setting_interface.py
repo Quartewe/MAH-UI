@@ -2115,8 +2115,8 @@ class SettingInterface(QWidget):
         # 降级使用 UI_VERSION 静态常量（PyInstaller 打包后位于 base_library.zip 内无法热更）
         interface_version = self._get_interface_metadata().get("version", "")
         current_version = str(interface_version or UI_VERSION)
-        license_value = "GNU General Public License v3.0"
-        for license in ["MFW_LICENSE", "LICENSE"]:
+        license_value = "GNU Affero General Public License v3.0"
+        for license in ["MAH_LICENSE", "MFW_LICENSE", "LICENSE"]:
             if Path(license).is_file():
                 with open(license, "r", encoding="utf-8") as f:
                     license_value = f.read()
