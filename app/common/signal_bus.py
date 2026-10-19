@@ -37,6 +37,7 @@ class SignalBus(QObject):
     title_changed = Signal()  # 窗口标题改变
     # maa sink 发送信号
     callback = Signal(dict)
+    monitor_recognition_roi = Signal(dict)
 
     # 输出到日志组件
     log_output = Signal(str, str)  # (level,text)

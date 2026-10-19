@@ -33,6 +33,9 @@ from app.utils.logger import (
     suppress_qasync_logging,
 )
 from app.common.signal_bus import signalBus
+from app.common.config import cfg
+from app.view.monitor.recognition_roi_store import RecognitionRoiStore
+from app.view.monitor.roi_overlay import draw_roi_on_pixmap
 from app.utils.screencap_lock import capture_image, screencap_guard
 
 
@@ -56,6 +59,7 @@ class MonitorInterface(QWidget):
         super().__init__(parent=parent)
         self.setObjectName("MonitorInterface")
         self.service_coordinator = service_coordinator
+        self._recognition_roi_store = RecognitionRoiStore()
         self._preview_pixmap: Optional[QPixmap] = None
         self._current_pil_image: Optional[Image.Image] = None
         self._preview_scaled_size: QSize = QSize(0, 0)
@@ -73,6 +77,26 @@ class MonitorInterface(QWidget):
         self._target_interval = 1.0 / 120  # 120 FPS
         self._image_queue: Optional[asyncio.Queue] = None
         self._max_queue_size = 2  # 限制队列大小，避免内存占用过大
+        signalBus.monitor_recognition_roi.connect(self._on_recognition_roi)
+        signalBus.task_flow_finished.connect(self._clear_recognition_roi)
+        cfg.monitor_recognition_roi_enabled.valueChanged.connect(
+            self._on_recognition_roi_enabled_changed
+        )
+
+    def _on_recognition_roi(self, payload: dict) -> None:
+        if not cfg.get(cfg.monitor_recognition_roi_enabled) or not self._monitoring_active:
+            return
+        self._recognition_roi_store.update(payload)
+        if payload.get("clear"):
+            self._refresh_preview_image()
+
+    def _on_recognition_roi_enabled_changed(self, enabled: bool) -> None:
+        if not enabled:
+            self._clear_recognition_roi()
+
+    def _clear_recognition_roi(self, *_args) -> None:
+        self._recognition_roi_store.clear()
+        self._refresh_preview_image()
 
     def _setup_ui(self) -> None:
         self.main_layout = QVBoxLayout(self)
@@ -166,7 +190,13 @@ class MonitorInterface(QWidget):
         target_size = self.preview_label.size()
         if target_size.width() <= 0 or target_size.height() <= 0:
             return
-        scaled = self._preview_pixmap.scaled(
+        preview = self._preview_pixmap
+        roi = self._recognition_roi_store.peek()
+        if roi and cfg.get(cfg.monitor_recognition_roi_enabled):
+            preview = draw_roi_on_pixmap(
+                preview, roi["box"], label=roi["node"], phase=roi["phase"],
+            )
+        scaled = preview.scaled(
             target_size,
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
@@ -315,6 +345,7 @@ class MonitorInterface(QWidget):
 
     def _stop_monitor_loop(self) -> None:
         self._monitoring_active = False
+        self._clear_recognition_roi()
         # 停止监控循环
         task = self._monitor_loop_task
         self._monitor_loop_task = None
@@ -644,6 +675,7 @@ class MonitorInterface(QWidget):
             self._stop_monitor_loop()
         else:
             self._monitoring_active = False
+            self._clear_recognition_roi()
         # 更新按钮状态
         if hasattr(self, 'monitor_control_button'):
             self.monitor_control_button.setText(self.tr("Start Monitoring"))

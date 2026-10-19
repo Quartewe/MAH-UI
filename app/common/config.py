@@ -191,6 +191,10 @@ class Config(QConfig):
         "Task", "low_power_monitoring_mode", True, BoolValidator()
     )  # 低功耗监控模式：使用缓存的图像而不是专用监控线程
 
+    monitor_recognition_roi_enabled = ConfigItem(
+        "Task", "monitor_recognition_roi_enabled", True, BoolValidator()
+    )
+
     # ===== 日志设置 =====
     log_zip_include_images = ConfigItem(
         "Log", "log_zip_include_images", False, BoolValidator()

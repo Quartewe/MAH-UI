@@ -1606,6 +1606,17 @@ class SettingInterface(QWidget):
         )
 
         self.taskGroup.addSettingCard(self.low_power_monitoring_mode_card)
+        self.monitor_recognition_roi_card = SwitchSettingCard(
+            FIF.SEARCH,
+            self.tr("Recognition ROI overlay"),
+            self.tr(
+                "Draw recognition hit boxes on the monitoring preview during tasks. "
+                "This feature consumes significant system resources."
+            ),
+            configItem=cfg.monitor_recognition_roi_enabled,
+            parent=self.taskGroup,
+        )
+        self.taskGroup.addSettingCard(self.monitor_recognition_roi_card)
         self.add_setting_group(self.taskGroup)
 
     def initialize_update_settings(self):

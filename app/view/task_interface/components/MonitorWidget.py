@@ -32,6 +32,8 @@ from app.utils.logger import (
 )
 from app.common.signal_bus import signalBus
 from app.common.config import cfg
+from app.view.monitor.recognition_roi_store import RecognitionRoiStore
+from app.view.monitor.roi_overlay import draw_roi_on_pixmap
 from app.utils.screencap_lock import capture_image, screencap_guard, snapshot_cached_image
 
 
@@ -42,6 +44,8 @@ class MonitorWidget(QWidget):
         super().__init__(parent=parent)
         self.setObjectName("MonitorWidget")
         self.service_coordinator = service_coordinator
+        self._recognition_roi_store = RecognitionRoiStore()
+        self._roi_source_size: Optional[tuple[int, int]] = None
         self._preview_pixmap: Optional[QPixmap] = None
         self._current_pil_image: Optional[Image.Image] = None
         self._monitoring_active = False
@@ -177,9 +181,29 @@ class MonitorWidget(QWidget):
 
         # 监听任务流结束信号：无论何种结束方式，都要停止监控（比按钮状态更及时）
         signalBus.task_flow_finished.connect(self._on_task_flow_finished)
+        signalBus.monitor_recognition_roi.connect(self._on_recognition_roi)
+        cfg.monitor_recognition_roi_enabled.valueChanged.connect(
+            self._on_recognition_roi_enabled_changed
+        )
+
+    def _on_recognition_roi(self, payload: dict) -> None:
+        if not cfg.get(cfg.monitor_recognition_roi_enabled) or not self._monitoring_active:
+            return
+        self._recognition_roi_store.update(payload)
+        if payload.get("clear"):
+            self._refresh_preview_image()
+
+    def _on_recognition_roi_enabled_changed(self, enabled: bool) -> None:
+        if not enabled:
+            self._clear_recognition_roi()
+
+    def _clear_recognition_roi(self, *_args) -> None:
+        self._recognition_roi_store.clear()
+        self._refresh_preview_image()
 
     def _on_task_flow_finished(self, payload: dict) -> None:
         """任务流结束时的处理：停止监控（带防抖/幂等）"""
+        self._clear_recognition_roi()
         if self._monitoring_active or self._starting_monitoring:
             logger.debug(f"[MonitorWidget] 收到 task_flow_finished: {payload}，请求停止监控")
             self._request_stop_monitoring(reason="task_flow_finished")
@@ -221,6 +245,8 @@ class MonitorWidget(QWidget):
         """清空预览画面：无图像时保持透明，让父级背景透出。"""
         self._preview_pixmap = None
         self._current_pil_image = None
+        self._roi_source_size = None
+        self._recognition_roi_store.clear()
         if hasattr(self, "preview_label"):
             self.preview_label.clear()
 
@@ -238,7 +264,14 @@ class MonitorWidget(QWidget):
         
         # 保持宽高比缩放，留出边距以显示背景
         # 使用 SmoothTransformation 保证缩放质量
-        scaled = self._preview_pixmap.scaled(
+        preview = self._preview_pixmap
+        roi = self._recognition_roi_store.peek()
+        if roi and cfg.get(cfg.monitor_recognition_roi_enabled):
+            preview = draw_roi_on_pixmap(
+                preview, roi["box"], label=roi["node"], phase=roi["phase"],
+                source_size=self._roi_source_size,
+            )
+        scaled = preview.scaled(
             target_size,
             Qt.AspectRatioMode.KeepAspectRatio,  # 保持宽高比，留出边距显示背景
             Qt.TransformationMode.SmoothTransformation,
@@ -287,6 +320,7 @@ class MonitorWidget(QWidget):
         """从 PIL 图像应用预览（支持 1280x720 和 720x1280 两种尺寸）"""
         # 获取图片实际尺寸
         image_width, image_height = pil_image.size
+        self._roi_source_size = (image_width, image_height)
         
         # 更新组件大小以适应图片方向
         self._update_component_size(image_width, image_height)
@@ -437,6 +471,7 @@ class MonitorWidget(QWidget):
         """停止监控循环"""
         logger.debug("[MonitorWidget] 停止监控循环")
         self._monitoring_active = False
+        self._clear_recognition_roi()
         task = self._monitor_loop_task
         self._monitor_loop_task = None
         if task and not task.done():
@@ -449,6 +484,7 @@ class MonitorWidget(QWidget):
         """停止低功耗模式监控"""
         logger.debug("[MonitorWidget] 停止低功耗模式监控")
         self._monitoring_active = False
+        self._clear_recognition_roi()
         self._low_power_mode = False
         if self._low_power_timer:
             self._low_power_timer.stop()

@@ -101,6 +101,11 @@ from maa.tasker import TaskerEventSink, Tasker
 from maa.context import ContextEventSink, Context
 
 from app.common.signal_bus import signalBus
+from app.common.config import cfg
+from app.core.runner.recognition_roi import (
+    extract_node_recognition_roi,
+    extract_recognition_box,
+)
 
 
 class MaaContextSink(ContextEventSink):
@@ -178,7 +183,63 @@ class MaaContextSink(ContextEventSink):
         noti_type: NotificationType,
         detail: ContextEventSink.NodeRecognitionDetail,
     ):
-        pass
+        if not cfg.get(cfg.monitor_recognition_roi_enabled):
+            return
+
+        if noti_type == NotificationType.Starting:
+            box = extract_node_recognition_roi(context, detail.name)
+            if not box:
+                signalBus.callback.emit(
+                    {"name": "recognition_roi", "clear": True, "node": detail.name}
+                )
+                return
+            signalBus.callback.emit(
+                {
+                    "name": "recognition_roi",
+                    "phase": "recognizing",
+                    "node": detail.name,
+                    "box": list(box),
+                }
+            )
+            return
+
+        if noti_type == NotificationType.Failed:
+            signalBus.callback.emit(
+                {
+                    "name": "recognition_roi",
+                    "clear": True,
+                    "node": detail.name,
+                }
+            )
+            return
+
+        if noti_type != NotificationType.Succeeded:
+            return
+
+        reco_detail = None
+        try:
+            reco_detail = context.tasker.get_recognition_detail(detail.reco_id)
+        except Exception as exc:
+            logger.debug("获取识别详情失败 reco_id=%s: %s", detail.reco_id, exc)
+
+        box = extract_recognition_box(reco_detail)
+        if not box:
+            signalBus.callback.emit(
+                {"name": "recognition_roi", "clear": True, "node": detail.name}
+            )
+            return
+
+        algorithm = getattr(reco_detail, "algorithm", "") if reco_detail else ""
+        signalBus.callback.emit(
+            {
+                "name": "recognition_roi",
+                "phase": "hit",
+                "node": detail.name,
+                "reco_id": detail.reco_id,
+                "box": list(box),
+                "algorithm": algorithm,
+            }
+        )
 
 
 class MaaControllerEventSink(ControllerEventSink):

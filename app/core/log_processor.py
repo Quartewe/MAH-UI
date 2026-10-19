@@ -6,6 +6,7 @@ MFW-ChainFlow Assistant
 
 from PySide6.QtCore import QObject
 from app.common.signal_bus import signalBus
+from app.common.config import cfg
 from app.core.service.i18n_service import get_i18n_service
 
 
@@ -28,6 +29,11 @@ class CallbackLogProcessor(QObject):
 
         signal_name = signal.get("name", "")
         status = signal.get("status", 0)  # 1=Starting, 2=Succeeded, 3=Failed
+
+        if signal_name == "recognition_roi":
+            if cfg.get(cfg.monitor_recognition_roi_enabled):
+                signalBus.monitor_recognition_roi.emit(signal)
+            return
 
         # 处理截图测试信号
         if signal_name == "speed_test":
