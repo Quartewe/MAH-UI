@@ -15,6 +15,7 @@ from qfluentwidgets import (
 )
 
 from app.core.service.Task_Service import DEFAULT_SPEEDRUN_CONFIG
+from app.core.speedrun.conditions.cron import DEFAULT_CRON_EXPRESSION
 from app.view.task_interface.components.Option_Framework.animations import HeightAnimator
 
 
@@ -44,8 +45,22 @@ class SpeedrunConfigWidget(QWidget):
 
         # 模式切换
         mode_form = QFormLayout()
+        self.mode_form = mode_form
         mode_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         mode_form.setFormAlignment(Qt.AlignmentFlag.AlignLeft)
+
+        self.condition_combo = ComboBox(self)
+        for label, value in (
+            (self.tr("Execution Quota"), "legacy"),
+            (self.tr("Always"), "always"),
+            (self.tr("Run Count"), "run_count"),
+            (self.tr("Weekday"), "weekday"),
+            (self.tr("Day of Month"), "month_day"),
+            (self.tr("After Time"), "after_time"),
+            (self.tr("Cron"), "cron"),
+        ):
+            self.condition_combo.addItem(label, userData=value)
+        mode_form.addRow(self.tr("Condition Type"), self.condition_combo)
 
         self.mode_combo = ComboBox(self)
         self.mode_combo.addItem(self.tr("Daily"), userData="daily")
@@ -95,12 +110,20 @@ class SpeedrunConfigWidget(QWidget):
         self.monthly_section, self.monthly_line = self._wrap_with_indicator(self.monthly_container)
         self.main_layout.addWidget(self.monthly_section)
 
+        self.cron_container = QWidget(self)
+        cron_layout = QFormLayout(self.cron_container)
+        self.cron_input = LineEdit(self)
+        self.cron_input.setPlaceholderText(self.tr("minute hour day month weekday, e.g. 0 9 * * *"))
+        cron_layout.addRow(self.tr("Cron Expression"), self.cron_input)
+        self.main_layout.addWidget(self.cron_container)
+
         # 通用配置
         common_title = BodyLabel(self.tr("General"))
         common_title.setStyleSheet("font-weight: 600;")
         self.main_layout.addWidget(common_title)
 
         common_form = QFormLayout()
+        self.common_form = common_form
         common_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         common_form.setFormAlignment(Qt.AlignmentFlag.AlignLeft)
 
@@ -114,6 +137,26 @@ class SpeedrunConfigWidget(QWidget):
         self.interval_spin.setDecimals(2)
         self.interval_spin.setSingleStep(0.5)
         common_form.addRow(self.tr("Min Interval (hours)"), self.interval_spin)
+
+        self.run_once_switch = SwitchButton(self)
+        self.run_once_switch.setOnText(self.tr("Enabled"))
+        self.run_once_switch.setOffText(self.tr("Disabled"))
+        self.run_once_switch.setToolTip(self.tr(
+            "Enabled: run once per period. Disabled: match the 24-hour window after the refresh time."
+        ))
+        common_form.addRow(self.tr("Run Once Per Period"), self.run_once_switch)
+
+        self.execution_container = QWidget(self)
+        execution_form = QFormLayout(self.execution_container)
+        self.action_combo = ComboBox(self)
+        self.action_combo.addItem(self.tr("Run"), userData="normal_run")
+        self.action_combo.addItem(self.tr("Skip"), userData="skip")
+        execution_form.addRow(self.tr("Execution Type"), self.action_combo)
+        self.notify_switch = SwitchButton(self)
+        self.external_notify_switch = SwitchButton(self)
+        execution_form.addRow(self.tr("Notify"), self.notify_switch)
+        execution_form.addRow(self.tr("External Notify"), self.external_notify_switch)
+        common_form.addRow(self.execution_container)
 
         enable_row = QHBoxLayout()
         self.enabled_switch = SwitchButton(self)
@@ -151,6 +194,7 @@ class SpeedrunConfigWidget(QWidget):
         return combo
 
     def _bind_signals(self) -> None:
+        self.condition_combo.currentIndexChanged.connect(self._on_condition_changed)
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         self.daily_hour_combo.currentIndexChanged.connect(self._on_value_changed)
         self.weekday_combo.currentIndexChanged.connect(self._on_value_changed)
@@ -160,6 +204,11 @@ class SpeedrunConfigWidget(QWidget):
         self.count_spin.valueChanged.connect(self._on_value_changed)
         self.interval_spin.valueChanged.connect(self._on_value_changed)
         self.enabled_switch.checkedChanged.connect(self._on_value_changed)
+        self.run_once_switch.checkedChanged.connect(self._on_value_changed)
+        self.action_combo.currentIndexChanged.connect(self._on_value_changed)
+        self.notify_switch.checkedChanged.connect(self._on_value_changed)
+        self.external_notify_switch.checkedChanged.connect(self._on_value_changed)
+        self.cron_input.textChanged.connect(self._on_value_changed)
         qconfig.themeChanged.connect(self._on_theme_changed)
 
     # endregion
@@ -215,10 +264,37 @@ class SpeedrunConfigWidget(QWidget):
         self._updating = True
         self._config = merged
 
+        condition = merged.get("condition")
+        condition = condition if isinstance(condition, dict) else {}
+        condition_type = str(condition.get("type", "legacy"))
+        # Keep interface-provided conditions intact when editing another field.
+        if not any(self.condition_combo.itemData(i) == condition_type for i in range(self.condition_combo.count())):
+            self.condition_combo.addItem(condition_type, userData=condition_type)
+        self._set_combo_value(self.condition_combo, condition_type)
+        self.run_once_switch.setChecked(int(condition.get("count", 1) or 1) <= 1)
+        self.cron_input.setText(str(condition.get("expression") or DEFAULT_CRON_EXPRESSION))
+        action = merged.get("action")
+        action = action if isinstance(action, dict) else {}
+        action_type = action.get("type", "normal_run")
+        self._set_combo_value(self.action_combo, "normal_run" if action_type in ("notify", "external_notify") else action_type)
+        self.notify_switch.setChecked(bool(action.get("notify", False) or action_type == "notify"))
+        self.external_notify_switch.setChecked(bool(action.get("external_notify", False) or action_type == "external_notify"))
+
         mode = str(merged.get("mode", "daily")).lower()
+        if condition_type == "run_count":
+            mode = str(condition.get("period", mode))
+        elif condition_type in ("weekday", "month_day", "after_time"):
+            mode = {"weekday": "weekly", "month_day": "monthly", "after_time": "daily"}[condition_type]
         self._set_combo_value(self.mode_combo, mode, 0)
 
-        trigger = merged.get("trigger", {})
+        trigger = deepcopy(merged.get("trigger", {}))
+        if condition_type != "legacy" and isinstance(trigger, dict):
+            hour = condition.get("refresh_hour", condition.get("hour", 0))
+            if condition_type == "after_time":
+                hour = condition.get("hour", 0)
+            trigger["daily"] = {"hour_start": hour}
+            trigger["weekly"] = {"weekday": condition.get("weekdays", [1]), "hour_start": hour}
+            trigger["monthly"] = {"day": condition.get("days", [1]), "hour_start": hour}
         daily_hour = (
             trigger.get("daily", {}).get("hour_start", 0)
             if isinstance(trigger, dict)
@@ -250,7 +326,7 @@ class SpeedrunConfigWidget(QWidget):
 
         self.enabled_switch.setChecked(bool(merged.get("enabled", False)))
 
-        self._update_mode_visibility(mode)
+        self._update_condition_visibility(animate=False)
         self._updating = False
 
         if emit:
@@ -293,9 +369,20 @@ class SpeedrunConfigWidget(QWidget):
     # endregion
 
     # region events
+    def _on_condition_changed(self, _: int) -> None:
+        if self._updating:
+            return
+        condition_type = self._get_combo_value(self.condition_combo, "legacy")
+        mode = {"weekday": "weekly", "month_day": "monthly", "after_time": "daily"}.get(condition_type)
+        if mode:
+            self._updating = True
+            self._set_combo_value(self.mode_combo, mode)
+            self._updating = False
+        self._update_condition_visibility()
+        self._on_value_changed()
+
     def _on_mode_changed(self, _: int) -> None:
-        mode_value = self._get_combo_value(self.mode_combo, "daily")
-        self._update_mode_visibility(str(mode_value))
+        self._update_condition_visibility()
         self._on_value_changed()
 
     def _on_value_changed(self, *args, **kwargs) -> None:  # type: ignore[override]
@@ -308,6 +395,24 @@ class SpeedrunConfigWidget(QWidget):
         self.config_changed.emit(deepcopy(self._config))
 
     # endregion
+
+    def _set_form_row_visible(self, layout: QFormLayout, field: QWidget, visible: bool) -> None:
+        field.setVisible(visible)
+        label = layout.labelForField(field)
+        if label is not None:
+            label.setVisible(visible)
+
+    def _update_condition_visibility(self, animate: bool = True) -> None:
+        condition_type = str(self._get_combo_value(self.condition_combo, "legacy"))
+        mode = str(self._get_combo_value(self.mode_combo, "daily"))
+        show_period = condition_type in ("legacy", "run_count")
+        self._set_form_row_visible(self.mode_form, self.mode_combo, show_period)
+        self._update_mode_visibility(mode if show_period or condition_type in ("weekday", "month_day", "after_time") else "", animate)
+        self.cron_container.setVisible(condition_type == "cron")
+        self._set_form_row_visible(self.common_form, self.count_spin, condition_type == "legacy")
+        self._set_form_row_visible(self.common_form, self.interval_spin, condition_type == "legacy")
+        self._set_form_row_visible(self.common_form, self.run_once_switch, condition_type == "run_count")
+        self.execution_container.setVisible(condition_type != "legacy")
 
     def _update_mode_visibility(self, mode: str, animate: bool = True) -> None:
         mode = (mode or "").lower()
@@ -372,7 +477,7 @@ class SpeedrunConfigWidget(QWidget):
             self._set_indicator_color(line)
 
     def _collect_config(self) -> Dict[str, Any]:
-        config = deepcopy(DEFAULT_SPEEDRUN_CONFIG)
+        config = deepcopy(self._config)
         mode_value = str(self._get_combo_value(self.mode_combo, "daily")).lower()
         config["mode"] = mode_value
         config["enabled"] = self.enabled_switch.isChecked()
@@ -395,6 +500,38 @@ class SpeedrunConfigWidget(QWidget):
         else:
             hour = int(self._get_combo_value(self.daily_hour_combo, 0))
             config["trigger"]["daily"]["hour_start"] = hour
+
+        condition_type = str(self._get_combo_value(self.condition_combo, "legacy"))
+        if condition_type == "legacy":
+            # Explicit null overrides an interface-provided condition during the
+            # service's deep merge. Existing quota-only configs stay unchanged.
+            if "condition" in config:
+                config["condition"] = None
+                config["action"] = None
+        else:
+            previous = config.get("condition")
+            condition = deepcopy(previous) if isinstance(previous, dict) else {}
+            condition["type"] = condition_type
+            if condition_type in ("run_count", "weekday", "month_day", "after_time"):
+                hour = int(self._get_combo_value(
+                    {"weekly": self.week_hour_combo, "monthly": self.month_hour_combo}.get(mode_value, self.daily_hour_combo), 0
+                ))
+                condition.update(period=mode_value, refresh_hour=hour, hour=hour)
+                for key, combo in (("weekdays", self.weekday_combo), ("days", self.month_day_combo)):
+                    selected = int(self._get_combo_value(combo, 1))
+                    old_values = condition.get(key)
+                    if not isinstance(old_values, list) or not old_values or old_values[0] != selected:
+                        condition[key] = [selected]
+            if condition_type == "run_count":
+                condition["count"] = 1 if self.run_once_switch.isChecked() else 9999
+            if condition_type == "cron":
+                condition["expression"] = self.cron_input.text().strip() or DEFAULT_CRON_EXPRESSION
+            config["condition"] = condition
+            config["action"] = {
+                "type": self._get_combo_value(self.action_combo, "normal_run"),
+                "notify": self.notify_switch.isChecked(),
+                "external_notify": self.external_notify_switch.isChecked(),
+            }
 
         return config
 

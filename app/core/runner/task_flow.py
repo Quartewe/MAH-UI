@@ -28,7 +28,11 @@ from maa.define import (
     MaaAdbInputMethodEnum,
     MaaAdbScreencapMethodEnum,
 )
-from app.utils.notice import NoticeTiming, send_notice, send_thread
+from app.utils.notice import NoticeTiming, send_notice, send_thread, send_all_enabled_channels
+from app.core.speedrun import (
+    evaluate_speedrun as evaluate_condition_speedrun,
+    record_speedrun_runtime as record_condition_speedrun,
+)
 
 from app.utils.logger import logger
 from app.core.service.Config_Service import ConfigService
@@ -3173,6 +3177,18 @@ class TaskFlowRunner(QObject):
         if speedrun.get("enabled") is False:
             return True, ""
 
+        # Existing MAH quota/interval configurations retain their original
+        # semantics. Only explicit conditions use the upstream condition engine.
+        if isinstance(speedrun.get("condition"), dict):
+            result = evaluate_condition_speedrun(
+                task,
+                speedrun,
+                self.task_service.update_task,
+                notify_system=signalBus.focus_notification.emit,
+                notify_external=send_all_enabled_channels,
+            )
+            return result.should_run, result.reason
+
         run_cfg = speedrun.get("run") or {}
         if not isinstance(run_cfg, dict):
             run_cfg = {}
@@ -3235,6 +3251,10 @@ class TaskFlowRunner(QObject):
 
     def _record_speedrun_runtime(self, task: TaskItem) -> None:
         """记录 speedrun 运行时间"""
+        speedrun = self._resolve_speedrun_config(task)
+        if isinstance(speedrun, dict) and isinstance(speedrun.get("condition"), dict):
+            record_condition_speedrun(task, speedrun, self.task_service.update_task)
+            return
         state = self._ensure_speedrun_state(task)
 
         history = self._parse_speedrun_history(state.get("last_runtime", []))

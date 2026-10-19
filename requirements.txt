@@ -16,3 +16,4 @@ json-with-comments
 defusedxml
 bs4
 loguru
+croniter
