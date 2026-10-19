@@ -1406,14 +1406,14 @@ class TaskFlowRunner(QObject):
         task = self.task_service.get_task(task_id)
         if not task:
             logger.error(f"任务 ID '{task_id}' 不存在")
-            return
+            return False
         # 执行层只关心“任务是否被禁用”，不展开禁用原因
         # 注意：即使 UI 未刷新也没关系，因为 run_tasks_flow 开始时会刷新一次 is_hidden；
         # 若未来有独立调用 run_task 的路径，可在此处补一次刷新。
         elif self._is_task_disabled(task):
-            return
+            return "skipped"
         elif not task.is_checked:
-            return
+            return "skipped"
         speedrun_cfg = self._resolve_speedrun_config(task)
         # 仅依据任务自身的速通开关，不再依赖全局 speedrun_mode；单任务执行可跳过校验
         if (not skip_speedrun) and speedrun_cfg and speedrun_cfg.get("enabled", False):
@@ -1432,7 +1432,7 @@ class TaskFlowRunner(QObject):
         logger.info("任务 '%s' 执行信息已生成: %s", task.name, raw_info is not None)
         if raw_info is None:
             logger.error(f"无法获取任务 '{task.name}' 的执行信息")
-            return
+            return False
 
         entry = raw_info.get("entry", "") or ""
         task_pipeline_override = raw_info.get("pipeline_override", {})
@@ -1447,7 +1447,7 @@ class TaskFlowRunner(QObject):
 
         if not self.maafw.resource:
             logger.error("资源未初始化，无法执行任务")
-            return
+            return False
 
         self._start_task_timeout(entry)
 
@@ -1697,14 +1697,15 @@ class TaskFlowRunner(QObject):
         if self.need_stop or self._shutdown_requested:
             return False
         if found_device:
-            self._save_device_to_config(controller_raw, controller_name, found_device)
+            # 保存的配置必须与本次连接相同，避免探测默认值覆盖用户设置。
+            device_to_save = dict(found_device)
+            if has_raw_input_method:
+                device_to_save["input_methods"] = raw_input_method
+            if has_raw_screen_method:
+                device_to_save["screencap_methods"] = raw_screen_method
+            self._save_device_to_config(controller_raw, controller_name, device_to_save)
             controller_config = controller_raw[controller_name]
             self.adb_controller_config = controller_config
-            # 恢复原始的 input_methods 和 screencap_methods
-            if has_raw_input_method:
-                controller_config["input_methods"] = raw_input_method
-            if has_raw_screen_method:
-                controller_config["screencap_methods"] = raw_screen_method
 
         adb_path = controller_config.get("adb_path", "")
         address = controller_config.get("address", "")
@@ -1725,7 +1726,7 @@ class TaskFlowRunner(QObject):
             logger.error("ADB 连接地址为空")
             signalBus.log_output.emit("ERROR", error_msg)
             return False
-        # 使用之前保存的原始值（已在重新搜索前读取）
+        # 使用已经保存的最终值：用户显式选择优先，其余采用设备探测值。
 
         def normalize_input_method(value: int) -> int:
             mask = (1 << 64) - 1
@@ -1734,8 +1735,8 @@ class TaskFlowRunner(QObject):
                 value -= 1 << 64
             return value
 
-        input_method = normalize_input_method(raw_input_method)
-        screen_method = normalize_input_method(raw_screen_method)
+        input_method = normalize_input_method(int(controller_config.get("input_methods", raw_input_method)))
+        screen_method = normalize_input_method(int(controller_config.get("screencap_methods", raw_screen_method)))
         config = controller_config.get("config", {})
 
         connected = await self.maafw.connect_adb(
@@ -2934,17 +2935,21 @@ class TaskFlowRunner(QObject):
             adb_path = self.adb_controller_config.get("adb_path")
 
             device_name = self.adb_controller_config.get("device_name", "")
+            device_name_lower = device_name.lower()
+            extras = (self.adb_controller_config.get("config", {}) or {}).get("extras", {}) or {}
+            mumu_extra = extras.get("mumu") or {}
+            ld_extra = extras.get("ld") or {}
+            is_mumu = bool(mumu_extra.get("enable")) or "mumu" in device_name_lower
+            is_ld = bool(ld_extra.get("enable")) or "ldplayer" in device_name_lower
 
-            if "mumuplayer12" in device_name.lower():
-                ControllerHelper.close_mumu(adb_path, adb_port)
-            elif "ldplayer" in device_name.lower():
-                ld_pid_cfg = (
-                    self.adb_controller_config.get("config", {})
-                    .get("extras", {})
-                    .get("ld", {})
-                    .get("pid")
+            if is_mumu:
+                ControllerHelper.close_mumu(
+                    adb_path, adb_port,
+                    index=mumu_extra.get("index"),
+                    mumu_install_path=mumu_extra.get("path"),
                 )
-                ControllerHelper.close_ldplayer(adb_path, ld_pid_cfg)
+            elif is_ld:
+                ControllerHelper.close_ldplayer(adb_path, ld_extra.get("pid"))
             else:
                 logger.warning(f"未找到对应的模拟器: {device_name}")
         elif controller_type == "win32":

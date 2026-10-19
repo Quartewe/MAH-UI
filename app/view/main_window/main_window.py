@@ -478,7 +478,7 @@ class MainWindow(MSFluentWindow):
         self._title_rgb_timer.timeout.connect(self._on_title_rgb_tick)
 
         cfg.set(cfg.save_screenshot, False)
-        cfg.set(cfg.show_advanced_startup_options, False)
+        # 高级启动选项沿用用户已保存的设置。
 
         # 使用自定义的主题监听器
         self.themeListener = CustomSystemThemeListener(self)
