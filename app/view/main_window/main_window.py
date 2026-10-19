@@ -496,6 +496,8 @@ class MainWindow(MSFluentWindow):
         self._log_zip_infobar: InfoBar | None = None
         self._log_zip_cancel_event: threading.Event | None = None
         self._log_zip_dialog: LogZipDialog | None = None
+        self._resource_run_confirm_dialog: QDialog | None = None
+        self._resource_run_confirm_request_id: int | None = None
         self._plugin_manager: PluginManager | None = None
         self._plugin_widgets: dict[str, QWidget] = {}
         self._plugin_names: dict[str, str] = {}
@@ -1293,6 +1295,12 @@ class MainWindow(MSFluentWindow):
         signalBus.focus_notification.connect(self._on_focus_notification)
         signalBus.focus_dialog.connect(self._on_focus_dialog)
         signalBus.focus_modal.connect(self._on_focus_modal)
+        signalBus.resource_run_confirmation_requested.connect(
+            self._on_resource_run_confirmation_requested
+        )
+        signalBus.resource_run_confirmation_closed.connect(
+            self._on_resource_run_confirmation_closed
+        )
         # 多资源适配启用后，将 BundleInterface 添加到导航栏
         signalBus.multi_resource_adaptation_enabled.connect(
             self._on_multi_resource_adaptation_enabled
@@ -1302,6 +1310,60 @@ class MainWindow(MSFluentWindow):
         signalBus.plugin_sidebar_limit_changed.connect(
             self._on_plugin_sidebar_limit_changed
         )
+
+    def _on_resource_run_confirmation_requested(self, payload: dict) -> None:
+        """异步展示资源身份，避免嵌套 Qt 事件循环阻塞 runner 的停止。"""
+        runner = self.service_coordinator.task_runner
+        request_id = payload.get("request_id")
+        future = runner._resource_run_confirm_future
+        if (
+            request_id != runner._resource_run_confirm_request_id
+            or future is None or future.done()
+        ):
+            return
+        if runner.need_stop or runner._shutdown_requested:
+            runner.submit_resource_run_confirmation(False, request_id)
+            return
+        if self._resource_run_confirm_dialog is not None:
+            self._on_resource_run_confirmation_closed(self._resource_run_confirm_request_id)
+        try:
+            from app.widget.resource_run_confirm_dialog import ResourceRunConfirmDialog
+
+            dialog = ResourceRunConfirmDialog(
+                self,
+                resource_name=str(payload.get("name") or ""),
+                contact=str(payload.get("contact") or ""),
+                github=str(payload.get("github") or ""),
+                github_owner=str(payload.get("github_owner") or ""),
+                github_repo=str(payload.get("github_repo") or ""),
+            )
+            self._resource_run_confirm_dialog = dialog
+            self._resource_run_confirm_request_id = request_id
+
+            def finish(result: int) -> None:
+                if self._resource_run_confirm_dialog is dialog:
+                    self._resource_run_confirm_dialog = None
+                    self._resource_run_confirm_request_id = None
+                runner.submit_resource_run_confirmation(
+                    result == QDialog.DialogCode.Accepted, request_id
+                )
+                dialog.deleteLater()
+
+            dialog.finished.connect(finish)
+            dialog.open()
+        except Exception:
+            logger.exception("显示资源身份确认失败")
+            runner.submit_resource_run_confirmation(False, request_id)
+            self._on_resource_run_confirmation_closed(request_id)
+
+    def _on_resource_run_confirmation_closed(self, request_id: int) -> None:
+        if request_id != self._resource_run_confirm_request_id:
+            return
+        dialog = self._resource_run_confirm_dialog
+        self._resource_run_confirm_dialog = None
+        self._resource_run_confirm_request_id = None
+        if dialog is not None:
+            dialog.reject()
 
     def _on_multi_resource_adaptation_enabled(self) -> None:
         """响应设置页开启多资源适配的信号，将 BundleInterface 添加到导航栏。"""

@@ -160,6 +160,9 @@ class Config(QConfig):
     plugin_sidebar_max_visible = RangeConfigItem(
         "Compatibility", "plugin_sidebar_max_visible", 3, RangeValidator(1, 10)
     )
+    acknowledged_resource_runs = ConfigItem(
+        "Security", "acknowledged_resource_runs", "[]"
+    )
     special_task_tutorial_shown = ConfigItem(
         "General", "special_task_tutorial_shown", False, BoolValidator()
     )

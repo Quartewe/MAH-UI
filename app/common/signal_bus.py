@@ -94,5 +94,7 @@ class SignalBus(QObject):
     # 任务流结束信号：无论正常结束/异常/手动停止/中止，都会在任务流退出时发射
     # payload: dict（包含原因/标志位等，字段可扩展）
     task_flow_finished = Signal(dict)
+    resource_run_confirmation_requested = Signal(dict)
+    resource_run_confirmation_closed = Signal(int)
 
 signalBus = SignalBus()

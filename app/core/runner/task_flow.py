@@ -42,6 +42,15 @@ from app.core.runner.maafw import (
     maa_tasker_sink,
 )
 from app.utils.controller_utils import ControllerHelper
+from app.core.utils.resource_run_confirm import (
+    acknowledge_resource_run,
+    build_resource_run_identity,
+    is_resource_run_acknowledged,
+)
+from app.core.utils.resource_pipeline_check import (
+    check_resource_pipeline,
+    format_pipeline_issue,
+)
 
 from app.core.Item import FromeServiceCoordinator, TaskItem
 
@@ -106,6 +115,8 @@ class TaskFlowRunner(QObject):
         self._stop_future: asyncio.Task | None = None
         self._shutdown_requested = False
         self._close_software_requested = False
+        self._resource_run_confirm_future: asyncio.Future[bool] | None = None
+        self._resource_run_confirm_request_id = 0
         # 防止同一次任务流退出时重复发射“结束”信号（幂等保护）
         self._task_flow_finished_emitted: bool = False
         self._next_config_to_run: str | None = None
@@ -252,6 +263,55 @@ class TaskFlowRunner(QObject):
             pass
         return None
 
+    async def _confirm_resource_run_if_needed(self) -> bool:
+        """确认当前资源身份；停止或窗口退出会结束当前等待。"""
+        if self.need_stop or self._shutdown_requested:
+            return False
+        identity = build_resource_run_identity(self.task_service.interface)
+        if is_resource_run_acknowledged(identity):
+            return True
+        config_id = self.config_service.current_config_id
+        future = asyncio.get_running_loop().create_future()
+        self._resource_run_confirm_future = future
+        self._resource_run_confirm_request_id += 1
+        request_id = self._resource_run_confirm_request_id
+        try:
+            signalBus.resource_run_confirmation_requested.emit(
+                {**identity, "request_id": request_id}
+            )
+            accepted = bool(await future)
+        except asyncio.CancelledError:
+            self._manual_stop = True
+            raise
+        finally:
+            if not future.done():
+                future.cancel()
+            if self._resource_run_confirm_future is future:
+                self._resource_run_confirm_future = None
+            signalBus.resource_run_confirmation_closed.emit(request_id)
+        if not accepted or self.need_stop or self._shutdown_requested:
+            return False
+        if (
+            self.config_service.current_config_id != config_id
+            or build_resource_run_identity(self.task_service.interface) != identity
+        ):
+            signalBus.log_output.emit(
+                "INFO", self.tr("Resource configuration changed. Please run again.")
+            )
+            return False
+        acknowledge_resource_run(identity)
+        return True
+
+    def submit_resource_run_confirmation(
+        self, accepted: bool, request_id: int | None = None
+    ) -> None:
+        """只接收当前确认的答复；已结束弹窗的晚到结果不影响新请求。"""
+        future = getattr(self, "_resource_run_confirm_future", None)
+        if request_id is not None and request_id != self._resource_run_confirm_request_id:
+            return
+        if future is not None and not future.done():
+            future.set_result(bool(accepted) and not self.need_stop and not self._shutdown_requested)
+
     async def run_tasks_flow(
         self,
         task_id: str | None = None,
@@ -281,12 +341,6 @@ class TaskFlowRunner(QObject):
         # 重置本次任务流的结果摘要
         self._task_results.clear()
 
-        # 发送任务流启动通知
-        send_notice(
-            NoticeTiming.WHEN_FLOW_STARTED,
-            self.tr("Task Flow Started"),
-            self.tr("Task flow has been started."),
-        )
         # 重置超时状态
         self._reset_task_timeout_state()
         is_single_task_mode = task_id is not None
@@ -331,9 +385,6 @@ class TaskFlowRunner(QObject):
                         # 完整运行时，设置当前起始任务及之后的选中任务为等待中
                         signalBus.task_status_changed.emit(task.item_id, "waiting")
 
-        # 延迟 200ms 发送，确保任务列表已经渲染完成
-        QTimer.singleShot(200, set_waiting_status)
-
         # 初始化日志收集列表
         self._log_messages.clear()
 
@@ -346,6 +397,17 @@ class TaskFlowRunner(QObject):
         signalBus.log_output.connect(collect_log)
         self._update_bundle_path_from_current_config()
         try:
+            if not await self._confirm_resource_run_if_needed():
+                self._manual_stop = True
+                signalBus.log_output.emit("INFO", self.tr("Resource run cancelled"))
+                return
+            # 确认完成后才通知监控组件启动或发送任务流启动通知。
+            send_notice(
+                NoticeTiming.WHEN_FLOW_STARTED,
+                self.tr("Task Flow Started"),
+                self.tr("Task flow has been started."),
+            )
+            QTimer.singleShot(200, set_waiting_status)
             if self.fs_signal_bus:
                 self.fs_signal_bus.fs_start_button_status.emit(
                     {"text": "STOP", "status": "disabled"}
@@ -1019,8 +1081,14 @@ class TaskFlowRunner(QObject):
             self._is_running = True
             self._execution_task = asyncio.current_task()
             self._stop_future = None
+            if not await self._confirm_resource_run_if_needed():
+                self._manual_stop = True
+                signalBus.log_output.emit("INFO", self.tr("Resource run cancelled"))
+                return False
             # 保证插件执行使用干净运行时，避免残留的 tasker/agent 干扰。
             await self.maafw.stop_task()
+            if self.need_stop or self._shutdown_requested:
+                return False
 
             logger.info("插件触发 pipeline 任务: %s", entry_text)
             if not await self.load_resources(resource_cfg.task_option):
@@ -1272,6 +1340,7 @@ class TaskFlowRunner(QObject):
 
         resource_target = resource_raw.get("resource")
         resource_path = []
+        resource_expected_hash = ""
 
         controller_cfg = self.task_service.get_task(_CONTROLLER_)
         gpu_idx = -1
@@ -1324,9 +1393,10 @@ class TaskFlowRunner(QObject):
             if resource["name"] == resource_target:
                 logger.debug(f"加载资源: {resource['path']}")
                 resource_path = resource["path"]
+                resource_expected_hash = str(resource.get("hash") or "").strip()
                 break
 
-        if self.need_stop:
+        if self.need_stop or self._shutdown_requested:
             return False
 
         if not resource_path:
@@ -1342,7 +1412,7 @@ class TaskFlowRunner(QObject):
             return False
 
         for path_item in resource_path:
-            if self.need_stop:
+            if self.need_stop or self._shutdown_requested:
                 return False
             # 所有资源路径均为相对路径：优先相对于当前 bundle.path，再回落到项目根目录
             bundle_path_str = self.bundle_path or "./"
@@ -1374,19 +1444,49 @@ class TaskFlowRunner(QObject):
                 return False
 
             logger.debug(f"加载资源: {resource}")
+            if not await self._precheck_resource_pipeline(resource):
+                return False
+            if self.need_stop or self._shutdown_requested:
+                return False
             res_cfg = self.task_service.get_task(_RESOURCE_)
             gpu_idx = res_cfg.task_option.get("gpu", -1) if res_cfg else -1
-            await self.maafw.load_resource(resource, gpu_idx)
-            if self.need_stop:
+            if not await self.maafw.load_resource(resource, gpu_idx):
+                logger.error(f"资源加载失败: {resource}")
+                signalBus.log_output.emit(
+                    "ERROR", self.tr("Resource loading failed: {}").format(resource)
+                )
+                return False
+            if self.need_stop or self._shutdown_requested:
                 return False
             logger.debug(f"资源加载完成: {resource}")
+        # v2.6.0：resource.hash 校验。hash 应为仅加载 resource.path 后的 MaaResourceGetHash 结果。
+        # 不匹配时仅警告用户，不阻止继续使用，也不影响后续 attach_resource_path 加载。
+        if resource_expected_hash and self.maafw.resource:
+            actual_hash = getattr(self.maafw.resource, "hash", "")
+            if callable(actual_hash):
+                actual_hash = actual_hash()
+            actual_hash = str(actual_hash or "").strip()
+            if actual_hash != resource_expected_hash:
+                logger.warning(
+                    "资源 hash 校验不匹配: resource=%s, expected=%s, actual=%s",
+                    resource_target,
+                    resource_expected_hash,
+                    actual_hash,
+                )
+                signalBus.log_output.emit(
+                    "WARNING",
+                    self.tr(
+                        "Resource hash mismatch, please consider redownloading the resource package."
+                    ),
+                )
+
         # v2.2.0：控制器 attach_resource_path，在 resource.path 加载完成后额外加载
         bundle_path_str = self.bundle_path or "./"
         bundle_base = Path(bundle_path_str)
         if not bundle_base.is_absolute():
             bundle_base = (Path.cwd() / bundle_base).resolve()
         for path_item in attach_resource_path:
-            if self.need_stop:
+            if self.need_stop or self._shutdown_requested:
                 return False
             raw = str(path_item).replace("{PROJECT_DIR}", "").strip().lstrip("\\/")
             if not raw:
@@ -1396,8 +1496,50 @@ class TaskFlowRunner(QObject):
                 logger.warning(f"控制器附加资源不存在，已跳过: {resource}")
                 continue
             logger.debug(f"加载控制器附加资源: {resource}")
-            await self.maafw.load_resource(resource, gpu_idx)
-        return not self.need_stop
+            if not await self._precheck_resource_pipeline(resource):
+                return False
+            if self.need_stop or self._shutdown_requested:
+                return False
+            if not await self.maafw.load_resource(resource, gpu_idx):
+                logger.error(f"控制器附加资源加载失败: {resource}")
+                signalBus.log_output.emit(
+                    "ERROR", self.tr("Attached resource loading failed: {}").format(resource)
+                )
+                return False
+        return not (self.need_stop or self._shutdown_requested)
+
+    async def _precheck_resource_pipeline(self, resource_dir: Path) -> bool:
+        """加载前异步预检 pipeline；发现问题则输出日志并返回 False。"""
+        issues = await asyncio.to_thread(check_resource_pipeline, resource_dir)
+        if self.need_stop or self._shutdown_requested:
+            return False
+        if not issues:
+            return True
+
+        signalBus.log_output.emit(
+            "ERROR",
+            self.tr("Pipeline check failed, resource loading aborted."),
+        )
+        for issue in issues:
+            detail = format_pipeline_issue(issue)
+            logger.error("pipeline 预检失败: %s", detail)
+            if issue.kind == "parse_error":
+                msg = self.tr("Pipeline check failed: invalid JSON in {}: {}").format(
+                    issue.path, issue.message
+                )
+            elif issue.kind == "duplicate_in_file":
+                msg = self.tr(
+                    'Pipeline check failed: duplicate node "{}" in {}'
+                ).format(issue.key, issue.path)
+            elif issue.kind == "duplicate_across_files":
+                msg = self.tr(
+                    'Pipeline check failed: duplicate node "{}" in {} '
+                    "(already defined in {})"
+                ).format(issue.key, issue.path, issue.first_path)
+            else:
+                msg = self.tr("Pipeline check failed: {}").format(detail)
+            signalBus.log_output.emit("ERROR", msg)
+        return False
 
     async def run_task(self, task_id: str, skip_speedrun: bool = False):
         """执行指定任务"""
@@ -1468,6 +1610,8 @@ class TaskFlowRunner(QObject):
         Args:
             manual: 是否为“手动停止”（由用户或外部调用显式触发）。
         """
+        self.need_stop = True
+        self.submit_resource_run_confirmation(False)
         if manual:
             # 在任何情况下都记录手动停止的意图，避免后续错误发送通知
             self._manual_stop = True
@@ -1487,7 +1631,6 @@ class TaskFlowRunner(QObject):
                 self._stop_future = None
             else:
                 return await self.stop_task(manual=manual, post_stop=post_stop)
-        self.need_stop = True
         pending_stop = asyncio.create_task(self._stop_runtime(post_stop=post_stop))
         self._stop_future = pending_stop
         try:
@@ -1501,9 +1644,6 @@ class TaskFlowRunner(QObject):
         self._stop_task_timeout()
         if self.fs_signal_bus:
             signalBus.log_output.emit("INFO", self.tr("Stopping task..."))
-            self.fs_signal_bus.fs_start_button_status.emit(
-                {"text": "STOP", "status": "disabled"}
-            )
         await self.maafw.stop_task(post_stop=post_stop)
         if self.fs_signal_bus:
             self.fs_signal_bus.fs_start_button_status.emit(

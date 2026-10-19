@@ -28,6 +28,7 @@ def runner():
     service.get_task.return_value = SimpleNamespace(task_option={})
     with patch("app.core.runner.task_flow.MaaFW", return_value=maafw):
         result = TaskFlowRunner(service, Mock())
+    result._confirm_resource_run_if_needed = AsyncMock(return_value=True)
     result._update_bundle_path_from_current_config = Mock()
     result._validate_base_controller_and_resource = Mock(return_value=None)
     result._build_default_pipeline_override = Mock()
