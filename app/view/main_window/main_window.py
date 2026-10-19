@@ -111,8 +111,9 @@ from app.utils.logger import logger
 from app.core.core import ServiceCoordinator
 from app.core.plugins import PluginContext, PluginManager, PluginBase
 from app.widget.notice_message import NoticeMessageBox, DelayedCloseNoticeMessageBox
-from app.view.main_window.log_zip_dialog import LogZipDialog, LogZipOptions
-from app.view.main_window.log_zip_dialog import LogZipDialog, LogZipOptions, LogZipPreview
+from app.view.main_window.log_zip_dialog import (
+    LogZipDialog, LogZipOptions, LogZipPreview, TimeRangeValue, build_time_cutoff,
+)
 
 
 class LogZipCancelled(Exception):
@@ -1720,7 +1721,12 @@ class MainWindow(MSFluentWindow):
             )
             return
 
-        dialog = LogZipDialog(self, preview_provider=self._build_log_zip_preview)
+        # QWidget/QByteArray data is copied on the GUI thread before background I/O.
+        live_snapshot = tuple(self._collect_live_images_for_zip(LogZipOptions()))
+        dialog = LogZipDialog(
+            self,
+            preview_provider=lambda options: self._build_log_zip_preview(options, live_snapshot),
+        )
         dialog.startRequested.connect(self._start_log_zip_from_dialog)
         dialog.cancelRequested.connect(self._cancel_log_zip)
         self._log_zip_dialog = dialog
@@ -1733,6 +1739,10 @@ class MainWindow(MSFluentWindow):
         if self._log_zip_running:
             return
 
+        live_snapshot = (
+            tuple(self._collect_live_images_for_zip(options))
+            if options.include_other_images else ()
+        )
         self._log_zip_running = True
         self._log_zip_cancel_event = threading.Event()
         if self._log_zip_dialog is not None:
@@ -1742,7 +1752,7 @@ class MainWindow(MSFluentWindow):
         signalBus.log_zip_started.emit()
         threading.Thread(
             target=self._generate_log_zip,
-            args=(options,),
+            args=(options, live_snapshot),
             daemon=True,
         ).start()
 
@@ -1754,7 +1764,9 @@ class MainWindow(MSFluentWindow):
         if self._log_zip_dialog is not None:
             self._log_zip_dialog.mark_cancelling()
 
-    def _generate_log_zip(self, options: LogZipOptions):
+    def _generate_log_zip(
+        self, options: LogZipOptions, live_snapshot: tuple[LogZipLiveEntry, ...] = ()
+    ):
         """根据用户选择打包 debug 目录内容，并支持取消。"""
         debug_dir = Path.cwd() / "debug"
         if not debug_dir.exists() or not debug_dir.is_dir():
@@ -1774,7 +1786,7 @@ class MainWindow(MSFluentWindow):
         errors: list[str] = []
         cancel_event = self._log_zip_cancel_event or threading.Event()
         try:
-            file_entries, live_entries = self._collect_log_zip_entries(debug_dir, options)
+            file_entries, live_entries = self._collect_log_zip_entries(debug_dir, options, live_snapshot)
             total_items = len(file_entries) + len(live_entries)
             if total_items <= 0:
                 self._set_log_zip_dialog_finished(
@@ -1849,15 +1861,27 @@ class MainWindow(MSFluentWindow):
         self,
         debug_dir: Path,
         options: LogZipOptions,
+        live_snapshot: tuple[LogZipLiveEntry, ...] = (),
     ) -> tuple[list[LogZipFileEntry], list[LogZipLiveEntry]]:
-        """按用户选择生成待打包文件列表。"""
+        """按用户选择生成待打包文件列表（按 debug 目录类别）。"""
         seen: set[Path] = set()
         file_entries: list[LogZipFileEntry] = []
 
-        def _add_file(path: Path, category: str) -> None:
+        def _add_file(
+            path: Path,
+            category: str,
+            time_range: TimeRangeValue = None,
+        ) -> None:
             resolved = path.resolve()
             if resolved in seen or not path.is_file():
                 return
+            cutoff = build_time_cutoff(time_range)
+            if cutoff is not None:
+                try:
+                    if datetime.fromtimestamp(path.stat().st_mtime) < cutoff:
+                        return
+                except OSError:
+                    return
             seen.add(resolved)
             rel_path = path.relative_to(debug_dir).as_posix()
             file_entries.append(
@@ -1869,15 +1893,23 @@ class MainWindow(MSFluentWindow):
                 )
             )
 
-        for path in sorted(debug_dir.iterdir(), key=lambda item: item.name.lower()):
-            if not path.is_file():
+        # Classify independently of selection so excluded/time-filtered logs cannot
+        # re-enter the archive through another category.
+        for path in sorted(debug_dir.rglob("*"), key=lambda item: str(item).lower()):
+            if not path.is_file() or path.suffix.lower() in self._IMAGE_SUFFIXES:
                 continue
-            if options.include_maa_logs and self._is_maa_log_file(path.name):
-                _add_file(path, "maa_logs")
-            if options.include_gui_logs and self._is_gui_log_file(path.name):
-                _add_file(path, "gui_logs")
-            if options.include_custom_logs and self._is_custom_log_file(path.name):
-                _add_file(path, "custom_logs")
+            if self._is_maa_log_file(path.name):
+                if options.include_maafw_logs:
+                    _add_file(path, "maafw_logs", options.maafw_logs_time_range)
+            elif self._is_gui_log_file(path.name):
+                if options.include_gui_logs:
+                    _add_file(path, "gui_logs", options.gui_logs_time_range)
+            elif self._is_custom_log_file(path.name):
+                if options.include_custom_logs:
+                    _add_file(path, "custom_logs", options.custom_logs_time_range)
+            elif path.suffix.lower() in {".log", ".txt"}:
+                if options.include_other_text_logs:
+                    _add_file(path, "other_text_logs", options.other_text_logs_time_range)
 
         if options.include_other_files:
             self._collect_other_files(debug_dir, seen, file_entries)
@@ -1886,7 +1918,7 @@ class MainWindow(MSFluentWindow):
             self._collect_image_files(
                 debug_dir / "on_error",
                 debug_dir,
-                options.on_error_days,
+                options.on_error_time_range,
                 seen,
                 file_entries,
                 "on_error_images",
@@ -1896,41 +1928,63 @@ class MainWindow(MSFluentWindow):
             self._collect_image_files(
                 debug_dir / "vision",
                 debug_dir,
-                options.vision_days,
+                options.vision_time_range,
                 seen,
                 file_entries,
                 "vision_images",
             )
 
+        if options.include_screenshot_images:
+            self._collect_image_files(
+                debug_dir / "screenshot",
+                debug_dir,
+                options.screenshot_time_range,
+                seen,
+                file_entries,
+                "screenshot_images",
+            )
+
+        if options.include_stop_images:
+            self._collect_image_files(
+                debug_dir / "stop", debug_dir, options.stop_time_range,
+                seen, file_entries, "stop_images",
+            )
+
         if options.include_other_images:
             self._collect_other_image_files(
                 debug_dir,
-                options.other_images_days,
+                options.other_images_time_range,
                 seen,
                 file_entries,
                 "other_images",
             )
 
-        live_entries = self._collect_live_images_for_zip(options) if options.include_other_images else []
+        live_entries = (
+            list(live_snapshot) if options.include_other_images else []
+        )
         return file_entries, live_entries
 
     def _collect_image_files(
         self,
         folder: Path,
         debug_dir: Path,
-        days: int | None,
+        time_range: TimeRangeValue,
         seen: set[Path],
         output: list[LogZipFileEntry],
         category: str,
     ) -> None:
         if not folder.exists() or not folder.is_dir():
             return
-        cutoff = self._build_image_cutoff(days)
+        cutoff = build_time_cutoff(time_range)
         for path in sorted(folder.rglob("*"), key=lambda item: str(item).lower()):
             if not path.is_file() or path.suffix.lower() not in self._IMAGE_SUFFIXES:
                 continue
-            if cutoff is not None and datetime.fromtimestamp(path.stat().st_mtime) < cutoff:
-                continue
+            if cutoff is not None:
+                try:
+                    if datetime.fromtimestamp(path.stat().st_mtime) < cutoff:
+                        continue
+                except OSError:
+                    continue
             resolved = path.resolve()
             if resolved in seen:
                 continue
@@ -1947,21 +2001,25 @@ class MainWindow(MSFluentWindow):
     def _collect_other_image_files(
         self,
         debug_dir: Path,
-        days: int | None,
+        time_range: TimeRangeValue,
         seen: set[Path],
         output: list[LogZipFileEntry],
         category: str,
     ) -> None:
-        cutoff = self._build_image_cutoff(days)
-        excluded_roots = {"on_error", "vision"}
+        cutoff = build_time_cutoff(time_range)
+        excluded_roots = {"on_error", "vision", "screenshot", "stop"}
         for path in sorted(debug_dir.rglob("*"), key=lambda item: str(item).lower()):
             if not path.is_file() or path.suffix.lower() not in self._IMAGE_SUFFIXES:
                 continue
             parts = path.relative_to(debug_dir).parts
-            if parts and parts[0] in excluded_roots:
+            if parts and parts[0].lower() in excluded_roots:
                 continue
-            if cutoff is not None and datetime.fromtimestamp(path.stat().st_mtime) < cutoff:
-                continue
+            if cutoff is not None:
+                try:
+                    if datetime.fromtimestamp(path.stat().st_mtime) < cutoff:
+                        continue
+                except OSError:
+                    continue
             resolved = path.resolve()
             if resolved in seen:
                 continue
@@ -1984,9 +2042,12 @@ class MainWindow(MSFluentWindow):
         for path in sorted(debug_dir.rglob("*"), key=lambda item: str(item).lower()):
             if not path.is_file():
                 continue
-            if path.name.lower() == "debug.zip":
+            if path.suffix.lower() == ".zip" and path.parent.resolve() == debug_dir.resolve():
                 continue
-            if path.suffix.lower() in self._IMAGE_SUFFIXES:
+            if path.suffix.lower() in self._IMAGE_SUFFIXES | {".log", ".txt"}:
+                continue
+            if (self._is_maa_log_file(path.name) or self._is_gui_log_file(path.name)
+                    or self._is_custom_log_file(path.name)):
                 continue
             resolved = path.resolve()
             if resolved in seen:
@@ -2041,7 +2102,7 @@ class MainWindow(MSFluentWindow):
                 entries.append(
                     LogZipLiveEntry(
                         arcname=f"debug/live/{filename}",
-                        image_bytes=image_bytes.data(),
+                        image_bytes=bytes(image_bytes.data()),
                     )
                 )
             return entries
@@ -2049,23 +2110,15 @@ class MainWindow(MSFluentWindow):
             logger.exception("收集实时图片失败")
             return []
 
-    def _build_image_cutoff(self, days: int | None) -> datetime | None:
-        if days is None:
-            return None
-        now = datetime.now()
-        if days <= 1:
-            return datetime(now.year, now.month, now.day)
-        return now - timedelta(days=days)
+
 
     def _is_maa_log_file(self, name: str) -> bool:
         lowered = name.lower()
-        return lowered in {
-            "maa.log",
-            "maa.log.bak",
-            "maa.bak.log",
-            "maafw.log",
-            "maafw.log.bak",
-        }
+        return (
+            lowered in {"maa.log", "maa.log.bak", "maa.bak.log"}
+            or lowered.startswith("maa.log.")
+            or (lowered.startswith("maafw") and ".log" in lowered)
+        )
 
     def _is_gui_log_file(self, name: str) -> bool:
         lowered = name.lower()
@@ -2073,14 +2126,16 @@ class MainWindow(MSFluentWindow):
 
     def _is_custom_log_file(self, name: str) -> bool:
         lowered = name.lower()
-        return lowered == "custom.log" or lowered.startswith("custom_")
+        return lowered == "custom.log" or lowered.startswith(("custom.log.", "custom_"))
 
-    def _build_log_zip_preview(self, options: LogZipOptions) -> LogZipPreview:
+    def _build_log_zip_preview(
+        self, options: LogZipOptions, live_snapshot: tuple[LogZipLiveEntry, ...] = ()
+    ) -> LogZipPreview:
         debug_dir = Path.cwd() / "debug"
         if not debug_dir.exists() or not debug_dir.is_dir():
             return LogZipPreview()
 
-        file_entries, live_entries = self._collect_log_zip_entries(debug_dir, options)
+        file_entries, live_entries = self._collect_log_zip_entries(debug_dir, options, live_snapshot)
         preview = LogZipPreview()
 
         for entry in file_entries:
@@ -2088,29 +2143,39 @@ class MainWindow(MSFluentWindow):
                 size = entry.path.stat().st_size
             except OSError:
                 size = 0
-            if entry.category == "maa_logs":
-                preview.maa_logs_size += size
-            elif entry.category == "gui_logs":
+            cat = entry.category
+            if cat == "maafw_logs":
+                preview.maafw_logs_size += size
+            elif cat == "gui_logs":
                 preview.gui_logs_size += size
-            elif entry.category == "custom_logs":
+            elif cat == "custom_logs":
                 preview.custom_logs_size += size
-            elif entry.category == "other_files":
+            elif cat == "other_text_logs":
+                preview.other_text_logs_size += size
+            elif cat == "other_files":
                 preview.other_files_size += size
-            elif entry.category == "on_error_images":
+            elif cat == "on_error_images":
                 preview.on_error_images_size += size
-            elif entry.category == "vision_images":
+            elif cat == "vision_images":
                 preview.vision_images_size += size
-            elif entry.category == "other_images":
+            elif cat == "screenshot_images":
+                preview.screenshot_images_size += size
+            elif cat == "stop_images":
+                preview.stop_images_size += size
+            elif cat == "other_images":
                 preview.other_images_size += size
 
-        preview.other_images_size += sum(len(entry.image_bytes) for entry in live_entries)
+        preview.other_images_size += sum(len(e.image_bytes) for e in live_entries)
         preview.total_size = (
-            preview.maa_logs_size
+            preview.maafw_logs_size
             + preview.gui_logs_size
             + preview.custom_logs_size
+            + preview.other_text_logs_size
             + preview.other_files_size
             + preview.on_error_images_size
             + preview.vision_images_size
+            + preview.screenshot_images_size
+            + preview.stop_images_size
             + preview.other_images_size
         )
         return preview
