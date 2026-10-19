@@ -30,6 +30,7 @@ from qfluentwidgets import (
 from app.common.signal_bus import signalBus
 from app.common.config import cfg
 from app.utils.logger import logger
+from app.utils.screencap_lock import screencap_guard, snapshot_cached_image
 from app.core.core import ServiceCoordinator
 from app.view.task_interface.components.MonitorWidget import MonitorWidget
 from app.utils.markdown_helper import render_markdown
@@ -621,16 +622,9 @@ class LogoutputWidget(QWidget):
 
     def _try_capture_cached_image_bytes(self) -> QByteArray | None:
         """尝试从 controller.cached_image 获取一帧，并压缩为 JPG bytes。"""
-        controller = self._get_controller()
-        if controller is None:
-            logger.debug("[LogImage] No controller available")
-            return None
         try:
-            cached_attr = getattr(controller, "cached_image", None)
-            if cached_attr is None:
-                logger.debug("[LogImage] controller has no cached_image attribute")
-                return None
-            cached = cached_attr() if callable(cached_attr) else cached_attr
+            with screencap_guard():
+                cached = snapshot_cached_image(self._get_controller())
             if cached is None:
                 logger.debug("[LogImage] cached_image returned None")
                 return None

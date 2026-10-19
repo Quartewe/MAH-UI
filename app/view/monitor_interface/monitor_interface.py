@@ -33,6 +33,7 @@ from app.utils.logger import (
     suppress_qasync_logging,
 )
 from app.common.signal_bus import signalBus
+from app.utils.screencap_lock import capture_image, screencap_guard
 
 
 class _ClickablePreviewLabel(PixmapLabel):
@@ -290,10 +291,8 @@ class MonitorInterface(QWidget):
         self._fps_overlay.move(max(x, 0), max(y, 0))
 
     def _capture_frame(self) -> Image.Image:
-        controller = self.monitor_task.maafw.controller
-        if controller is None:
-            raise RuntimeError("控制器尚未初始化，无法抓取画面")
-        raw_frame = controller.post_screencap().wait().get()
+        with screencap_guard():
+            raw_frame = capture_image(self.monitor_task.maafw.controller)
         if raw_frame is None:
             raise ValueError("采集返回空帧")
         return Image.fromarray(raw_frame[..., ::-1])
@@ -431,13 +430,6 @@ class MonitorInterface(QWidget):
             await self.monitor_task.maafw.stop_task()
         except Exception as exc:
             logger.exception("监控子页面：停止任务失败：%s", exc)
-        # 销毁连接对象，回到初始状态
-        try:
-            if self.monitor_task.maafw.controller:
-                self.monitor_task.maafw.controller = None
-                logger.info("监控子页面：已销毁连接对象")
-        except Exception as exc:
-            logger.exception("监控子页面：销毁连接对象失败：%s", exc)
         # 更新按钮状态
         if hasattr(self, 'monitor_control_button'):
             self.monitor_control_button.setText(self.tr("Start Monitoring"))
@@ -552,6 +544,8 @@ class MonitorInterface(QWidget):
 
     def _start_monitoring(self) -> None:
         """开始监控任务"""
+        if getattr(self, "_shutting_down", False):
+            return
         # 立即锁定按钮，防止重复点击
         self.monitor_control_button.setEnabled(False)
         
@@ -567,6 +561,8 @@ class MonitorInterface(QWidget):
                         )
                         return
                 
+                if getattr(self, "_shutting_down", False):
+                    return
                 # 启动监控循环
                 self._start_monitor_loop()
                 
@@ -619,14 +615,6 @@ class MonitorInterface(QWidget):
                 except Exception as exc:
                     logger.exception("监控子页面：停止任务失败：%s", exc)
                 
-                # 销毁连接对象，回到初始状态
-                try:
-                    if self.monitor_task.maafw.controller:
-                        self.monitor_task.maafw.controller = None
-                        logger.info("监控子页面：已销毁连接对象")
-                except Exception as exc:
-                    logger.exception("监控子页面：销毁连接对象失败：%s", exc)
-                
                 # 更新按钮状态
                 self.monitor_control_button.setText(self.tr("Start Monitoring"))
                 self.monitor_control_button.setIcon(FIF.PLAY)
@@ -644,6 +632,11 @@ class MonitorInterface(QWidget):
         
         # 使用 QTimer 延迟发送，防止异步任务阻塞 UI
         QTimer.singleShot(0, lambda: asyncio.create_task(_stop_sequence()))
+
+    async def shutdown(self) -> None:
+        self._shutting_down = True
+        self._stop_monitor_loop()
+        await self.monitor_task.close_runtime()
 
     def lock_monitor_page(self, stop_loop: bool = True) -> None:
         """停止监控任务（保留此方法以保持向后兼容）。"""

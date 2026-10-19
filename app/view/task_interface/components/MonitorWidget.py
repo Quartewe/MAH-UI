@@ -32,6 +32,7 @@ from app.utils.logger import (
 )
 from app.common.signal_bus import signalBus
 from app.common.config import cfg
+from app.utils.screencap_lock import capture_image, screencap_guard, snapshot_cached_image
 
 
 class MonitorWidget(QWidget):
@@ -339,10 +340,8 @@ class MonitorWidget(QWidget):
     
     def _capture_frame(self) -> Image.Image:
         """捕获一帧"""
-        controller = self._get_controller()
-        if controller is None:
-            raise RuntimeError("控制器尚未初始化，无法抓取画面")
-        raw_frame = controller.post_screencap().wait().get()
+        with screencap_guard():
+            raw_frame = capture_image(self._get_controller())
         if raw_frame is None:
             raise ValueError("采集返回空帧")
         return Image.fromarray(raw_frame[..., ::-1])
@@ -350,12 +349,8 @@ class MonitorWidget(QWidget):
     def _get_cached_image(self) -> Optional[Image.Image]:
         """从缓存的图像中获取一帧（低功耗模式使用）"""
         try:
-            controller = self._get_controller()
-            if controller is None:
-                return None
-            
-            # 尝试从 cached_image 获取图像
-            cached_image = getattr(controller, 'cached_image', None)
+            with screencap_guard():
+                cached_image = snapshot_cached_image(self._get_controller())
             if cached_image is None:
                 return None
             
@@ -726,6 +721,8 @@ class MonitorWidget(QWidget):
             self._start_monitoring()
 
     def _start_monitoring(self) -> None:
+        if getattr(self, "_shutting_down", False):
+            return
         """开始监控"""
         # 防止重复启动
         if self._monitoring_active or self._starting_monitoring:
@@ -878,15 +875,6 @@ class MonitorWidget(QWidget):
                     # 静默处理错误，不输出到日志组件
                     pass
                 
-                try:
-                    if self.monitor_task.maafw.controller:
-                        logger.debug("[MonitorWidget] 清除监控任务控制器引用")
-                        self.monitor_task.maafw.controller = None
-                except Exception as e:
-                    logger.warning(f"[MonitorWidget] 清除控制器引用时出错: {e}")
-                    # 静默处理错误，不输出到日志组件
-                    pass
-                
                 # 停止监控后显示占位图
                 self._load_placeholder_image()
                 
@@ -903,6 +891,14 @@ class MonitorWidget(QWidget):
                 self._stopping_monitoring = False
         
         QTimer.singleShot(0, lambda: asyncio.create_task(_stop_sequence()))
+
+    async def shutdown(self) -> None:
+        self._shutting_down = True
+        self._starting_monitoring = False
+        self._stop_debounce_timer.stop()
+        self._stop_low_power_monitoring()
+        self._stop_monitor_loop()
+        await self.monitor_task.close_runtime()
 
     def _on_open_monitor_dialog(self) -> None:
         """打开监控对话框"""

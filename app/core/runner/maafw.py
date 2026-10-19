@@ -11,6 +11,8 @@ import os
 import re
 import sys
 import importlib.util
+from contextlib import contextmanager
+from concurrent.futures import Future
 from enum import Enum
 from typing import List, Dict
 import subprocess
@@ -45,6 +47,7 @@ from maa.define import (
 from PySide6.QtCore import QObject, Signal
 
 from app.utils.logger import logger
+from app.utils.screencap_lock import capture_image, screencap_guard
 
 
 def _resolve_toolkit_runtime_dir() -> Path:
@@ -247,6 +250,8 @@ class MaaFW(QObject):
 
     # 超时后仍未停止的 agent 进程最长等待时间
     AGENT_TERMINATE_TIMEOUT_SECONDS: float = 5.0
+    TASKER_IDLE_TIMEOUT_SECONDS: float = 30.0
+    TASKER_IDLE_POLL_INTERVAL_SECONDS: float = 0.05
 
     def __init__(
         self,
@@ -289,8 +294,36 @@ class MaaFW(QObject):
         self._custom_sys_paths: List[str] = []
         # 记录上次加载的 custom_root，用于清理模块缓存
         self._last_custom_root: Path | None = None
+        self._lifecycle_lock = threading.RLock()
+        self._cleanup_condition = threading.Condition()
+        self._cleanup_in_progress = False
+        self._cleanup_future: Future | None = None
+        self._shutdown_requested = False
+
+    @contextmanager
+    def _lifecycle_operation(self):
+        """Serialize native initialization and capture with runtime cleanup."""
+        while True:
+            with self._cleanup_condition:
+                while self._cleanup_in_progress:
+                    self._cleanup_condition.wait()
+            self._lifecycle_lock.acquire()
+            with self._cleanup_condition:
+                if not self._cleanup_in_progress:
+                    break
+            self._lifecycle_lock.release()
+        try:
+            if self._shutdown_requested:
+                raise RuntimeError("MaaFW is shutting down")
+            yield
+        finally:
+            self._lifecycle_lock.release()
 
     def load_custom_objects(self, custom_config_path: str | Path) -> bool:
+        with self._lifecycle_operation():
+            return self._load_custom_objects(custom_config_path)
+
+    def _load_custom_objects(self, custom_config_path: str | Path) -> bool:
         """
         从 custom.json 加载并注册自定义动作/识别器。
 
@@ -592,13 +625,7 @@ class MaaFW(QObject):
         controller = AdbController(
             adb_path, address, screencap_method, input_method, config
         )
-        controller = self._init_controller(controller)
-        connected = controller.post_connection().wait().succeeded
-        if not connected:
-            print(f"Failed to connect {adb_path} {address}")
-            return False
-
-        return True
+        return self._connect_controller(controller, f"Failed to connect {adb_path} {address}")
 
     @asyncify
     def connect_win32hwnd(
@@ -619,24 +646,12 @@ class MaaFW(QObject):
             mouse_method=mouse_method,
             keyboard_method=keyboard_method,
         )
-        controller = self._init_controller(controller)
-
-        connected = controller.post_connection().wait().succeeded
-        if not connected:
-            print(f"Failed to connect {hwnd}")
-            return False
-
-        return True
+        return self._connect_controller(controller, f"Failed to connect {hwnd}")
 
     @asyncify
     def connect_playcover(self, address: str, uuid: str) -> bool:
         controller = PlayCoverController(address, uuid)
-        controller = self._init_controller(controller)
-        connected = controller.post_connection().wait().succeeded
-        if not connected:
-            print(f"Failed to connect {address} {uuid}")
-            return False
-        return True
+        return self._connect_controller(controller, f"Failed to connect {address} {uuid}")
 
     @asyncify
     def connect_gamepad(
@@ -646,23 +661,32 @@ class MaaFW(QObject):
         screencap_method: int = MaaWin32ScreencapMethodEnum.DXGI_DesktopDup,
     ) -> bool:
         controller = GamepadController(hwnd, gamepad_type, screencap_method)
-        controller = self._init_controller(controller)
-        connected = controller.post_connection().wait().succeeded
-        if not connected:
-            print(f"Failed to connect {hwnd} {gamepad_type}")
-            return False
-        return True
+        return self._connect_controller(controller, f"Failed to connect {hwnd} {gamepad_type}")
 
-    def _init_controller(
-        self,
-        controller: (
-            AdbController | Win32Controller | PlayCoverController | GamepadController
-        ),
-    ) -> AdbController | Win32Controller | PlayCoverController | GamepadController:
-        if self.maa_controller_sink:
-            controller.add_sink(self.maa_controller_sink)
-        self.controller = controller
-        return self.controller
+    @staticmethod
+    def _deactivate_controller(controller: Controller) -> None:
+        with screencap_guard():
+            if not controller.post_inactive().wait().succeeded:
+                raise RuntimeError("Controller deactivation failed; runtime objects are retained")
+
+    def _connect_controller(self, controller: Controller, failure_message: str) -> bool:
+        with self._lifecycle_operation():
+            if self.maa_controller_sink:
+                controller.add_sink(self.maa_controller_sink)
+            try:
+                connected = controller.post_connection().wait().succeeded
+                if not connected:
+                    logger.error(failure_message)
+                    return False
+                with screencap_guard():
+                    previous = self.controller
+                    if previous is not None and previous is not controller:
+                        self._deactivate_controller(previous)
+                    self.controller = controller
+                return True
+            finally:
+                if self.controller is not controller:
+                    self._deactivate_controller(controller)
 
     def _init_resource(self) -> Resource:
         if self.resource is None:
@@ -674,7 +698,8 @@ class MaaFW(QObject):
     def _init_tasker(self) -> Tasker:
         if self.tasker is None:
             self.tasker = Tasker()
-            self.tasker.add_context_sink(self.maa_context_sink)
+            if self.maa_context_sink:
+                self.tasker.add_context_sink(self.maa_context_sink)
 
             if self.maa_tasker_sink:
                 self.tasker.add_sink(self.maa_tasker_sink)
@@ -824,6 +849,10 @@ class MaaFW(QObject):
 
     @asyncify
     def load_resource(self, dir: str | Path, gpu_index: int = -1) -> bool:
+        with self._lifecycle_operation():
+            return self._load_resource(dir, gpu_index)
+
+    def _load_resource(self, dir: str | Path, gpu_index: int) -> bool:
         resource = self._init_resource()
         if not isinstance(gpu_index, int):
             logger.warning("gpu_index 不是 int 类型，使用默认值 -1")
@@ -846,62 +875,131 @@ class MaaFW(QObject):
         pipeline_override: dict = {},
         save_draw: bool = False,
     ) -> bool:
-        if not self.resource or not self.controller:
-            self._send_custom_info(MaaFWError.RESOURCE_OR_CONTROLLER_NOT_INITIALIZED)
-            return False
-
-        tasker = self._init_tasker()
-
-        if self.agent_data_raw:
-            if not self._init_agent(self.agent_data_raw):
+        with self._lifecycle_operation():
+            if not self.resource or not self.controller:
+                self._send_custom_info(MaaFWError.RESOURCE_OR_CONTROLLER_NOT_INITIALIZED)
                 return False
-        if not tasker.inited:
-            self._send_custom_info(MaaFWError.TASKER_NOT_INITIALIZED)
-            return False
-        tasker.set_save_draw(save_draw)
-        return tasker.post_task(entry, pipeline_override).wait().succeeded
+
+            tasker = self._init_tasker()
+            if self.agent_data_raw and not self._init_agent(self.agent_data_raw):
+                return False
+            if not tasker.inited:
+                self._send_custom_info(MaaFWError.TASKER_NOT_INITIALIZED)
+                return False
+            tasker.set_save_draw(save_draw)
+            request = tasker.post_task(entry, pipeline_override)
+        # Keep the Tasker alive, while allowing stop_task to acquire the lock.
+        return request.wait().succeeded
 
     @asyncify
-    def stop_task(self):
-        if self.tasker:
-            try:
-                self.tasker.post_stop().wait()
-            except Exception as e:
-                logger.error(f"停止任务失败: {e}")
-            finally:
-                self.tasker = None
-            self.tasker = None
-        if self.resource:
-            try:
+    def stop_task(self, *, post_stop: bool = True):
+        self._cleanup_runtime(post_stop=post_stop)
+
+    def has_active_runtime(self) -> bool:
+        with self._cleanup_condition:
+            return self._cleanup_in_progress or any(
+                obj is not None for obj in (
+                    self.tasker, self.controller, self.resource, self.agent,
+                    self.agent_thread, self.agent_output_thread,
+                )
+            )
+
+    def force_shutdown(self) -> None:
+        """Close the runtime permanently and reclaim its native objects."""
+        self._shutdown_requested = True
+        self._cleanup_runtime()
+
+    def clear_resource(self) -> None:
+        with self._lifecycle_operation():
+            if self.resource is not None:
                 self.resource.clear()
-            except Exception as e:
-                logger.error(f"清除资源失败: {e}")
-            finally:
-                self.resource = None
-            self.resource = None
-        if self.agent:
-            try:
-                self.agent.disconnect()
+
+    def clear_resource_custom(self) -> None:
+        with self._lifecycle_operation():
+            if self.resource is not None:
+                self.resource.clear_custom_recognition()
+                self.resource.clear_custom_action()
+
+    def _wait_for_tasker_idle(self, tasker: Tasker) -> None:
+        deadline = time.monotonic() + self.TASKER_IDLE_TIMEOUT_SECONDS
+        while tasker.running or tasker.stopping:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Tasker is still active; runtime objects are retained")
+            time.sleep(self.TASKER_IDLE_POLL_INTERVAL_SECONDS)
+
+    def _cleanup_runtime(self, *, post_stop: bool = True) -> None:
+        with self._cleanup_condition:
+            if self._cleanup_in_progress:
+                cleanup_future = self._cleanup_future
+                owns_cleanup = False
+            else:
+                cleanup_future = Future()
+                self._cleanup_future = cleanup_future
+                self._cleanup_in_progress = True
+                owns_cleanup = True
+        if not owns_cleanup:
+            return cleanup_future.result()
+        try:
+            with self._lifecycle_lock:
+                tasker = self.tasker
+                if tasker is not None:
+                    if post_stop or tasker.running or tasker.stopping:
+                        try:
+                            tasker.post_stop().wait()
+                        except Exception as exc:
+                            logger.error("停止任务失败: %s", exc)
+                    self._wait_for_tasker_idle(tasker)
+
+                # Agent still refers to all three native objects until disconnected.
+                self._teardown_agent()
+                with screencap_guard():
+                    controller = self.controller
+                    resource = self.resource
+                    if controller is not None:
+                        self._deactivate_controller(controller)
+                    if resource is not None and not resource.clear():
+                        raise RuntimeError("Resource cleanup failed; runtime objects are retained")
+                    self.tasker = None
+                    self.controller = None
+                    self.resource = None
                 self.agent_data_raw = None
-            except Exception as e:
-                logger.error(f"断开agent连接失败: {e}")
-            finally:
-                self.agent = None
+        except BaseException as exc:
+            cleanup_future.set_exception(exc)
+            raise
+        else:
+            cleanup_future.set_result(None)
+        finally:
+            with self._cleanup_condition:
+                self._cleanup_in_progress = False
+                self._cleanup_condition.notify_all()
+
+    def _teardown_agent(self) -> None:
+        agent = self.agent
+        if agent is not None:
+            disconnected = agent.disconnect()
+            # An agent that never connected can return False from disconnect.
+            # The actual connection state decides whether its bindings are released.
+            if agent.connected:
+                raise RuntimeError(f"Agent is still connected after disconnect ({disconnected})")
             self.agent = None
-        if self.agent_thread:
-            try:
-                self.agent_thread.terminate()
+        process = self.agent_thread
+        if process is not None:
+            if process.poll() is None:
+                process.terminate()
                 try:
-                    self.agent_thread.wait(timeout=self.AGENT_TERMINATE_TIMEOUT_SECONDS)
+                    exit_code = process.wait(timeout=self.AGENT_TERMINATE_TIMEOUT_SECONDS)
                 except subprocess.TimeoutExpired:
                     logger.warning("等待 agent 终止超时，执行 kill 操作")
-                    self.agent_thread.kill()
-            except Exception as e:
-                logger.error(f"终止agent线程失败: {e}")
-            finally:
-                self.agent_thread = None
-        if self.agent_output_thread:
-            self.agent_output_thread.join(timeout=0.1)
+                    process.kill()
+                    exit_code = process.wait(timeout=self.AGENT_TERMINATE_TIMEOUT_SECONDS)
+                if exit_code is None:
+                    raise RuntimeError("Agent process did not report an exit code")
+            self.agent_thread = None
+        output_thread = self.agent_output_thread
+        if output_thread is not None:
+            output_thread.join(timeout=self.AGENT_TERMINATE_TIMEOUT_SECONDS)
+            if output_thread.is_alive():
+                raise TimeoutError("Agent output thread is still active")
             self.agent_output_thread = None
 
     def _send_custom_info(self, error: MaaFWError):
@@ -923,7 +1021,7 @@ class MaaFW(QObject):
         watcher.start()
         self.agent_output_thread = watcher
 
-    async def screencap_test(self) -> numpy.ndarray:
-        if not self.controller:
-            raise RuntimeError("Controller not initialized")
-        return self.controller.post_screencap().wait().get()
+    @asyncify
+    def screencap_test(self) -> numpy.ndarray:
+        with self._lifecycle_operation():
+            return capture_image(self.controller)

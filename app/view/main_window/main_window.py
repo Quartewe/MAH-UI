@@ -485,6 +485,7 @@ class MainWindow(MSFluentWindow):
         # 初始化配置管理器
         multi_config_path = Path.cwd() / "config" / "multi_config.json"
         self.service_coordinator = ServiceCoordinator(multi_config_path)
+        self.service_coordinator.task_runner.close_requested.connect(self.close)
         self._apply_cli_switch_config()
 
         self._announcement_pending_show = False
@@ -3437,6 +3438,13 @@ class MainWindow(MSFluentWindow):
 
     def closeEvent(self, e):
         """关闭事件"""
+        if not getattr(self, "_shutdown_cleanup_completed", False):
+            e.ignore()
+            if not getattr(self, "_shutdown_cleanup_started", False):
+                self._shutdown_cleanup_started = True
+                self.setEnabled(False)
+                self._shutdown_task = asyncio.create_task(self.clear_thread_async())
+            return
         if hasattr(self, "_title_rgb_timer") and self._title_rgb_timer.isActive():
             self._title_rgb_timer.stop()
 
@@ -3453,7 +3461,6 @@ class MainWindow(MSFluentWindow):
         self.themeListener.deleteLater()
 
         e.accept()
-        QTimer.singleShot(0, self.clear_thread_async)
         super().closeEvent(e)
 
     def _onThemeChangedFinished(self):
@@ -3467,7 +3474,7 @@ class MainWindow(MSFluentWindow):
                 lambda: self.windowEffect.setMicaEffect(self.winId(), isDarkTheme()),
             )
 
-    def clear_thread_async(self):
+    async def clear_thread_async(self):
         """异步清理线程和资源"""
         send_thread = getattr(self.service_coordinator.task_runner, "send_thread", None)
         # 兼容：旧版本 task_runner 可能没有暴露 send_thread，这里直接回落到全局单例
@@ -3479,72 +3486,34 @@ class MainWindow(MSFluentWindow):
             except Exception:
                 send_thread = None
         try:
+            from app.view.task_interface.components.MonitorWidget import MonitorWidget
 
-            self._clear_maafw_sync()
-            self._stop_notice_thread(send_thread)
+            monitors = self.findChildren(MonitorWidget) + self.findChildren(MonitorInterface)
+            results = await asyncio.gather(
+                *(monitor.shutdown() for monitor in monitors),
+                self.service_coordinator.task_runner.close_runtime(),
+                return_exceptions=True,
+            )
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+            await asyncio.to_thread(self._clear_maafw_sync)
+            await asyncio.to_thread(self._stop_notice_thread, send_thread)
             self._stop_update_workers()
+            await asyncio.to_thread(self._terminate_child_processes)
         except Exception as e:
             logger.exception("异步清理失败", exc_info=e)
-        finally:
-            self._terminate_child_processes()
+            self._shutdown_cleanup_started = False
+            self.setEnabled(True)
+            return
+        self._shutdown_cleanup_completed = True
+        self.close()
 
     def _clear_maafw_sync(self):
-        """同步清理 maafw（回退逻辑）"""
+        """Use the same lifecycle ordering for application shutdown."""
         maafw = self.service_coordinator.task_runner.maafw
-        if not maafw:
-            return
-
-        if maafw.tasker:
-            try:
-                if maafw.tasker.running:
-                    logger.debug("停止任务线程")
-                    maafw.tasker.post_stop().wait()
-                    logger.debug("停止任务线程完成")
-            except Exception as e:
-                logger.exception("停止任务线程失败", exc_info=e)
-            finally:
-                maafw.tasker = None
-
-        if maafw.resource:
-            try:
-                maafw.resource.clear()
-            except Exception as e:
-                logger.exception("清理资源失败", exc_info=e)
-            finally:
-                maafw.resource = None
-
-        maafw.controller = None
-
-        if maafw.agent:
-            try:
-                maafw.agent.disconnect()
-            except Exception as e:
-                logger.exception("断开 agent 连接失败", exc_info=e)
-            finally:
-                maafw.agent = None
-
-        agent_proc = getattr(maafw, "agent_thread", None)
-        if agent_proc:
-            try:
-                agent_proc.terminate()
-                try:
-                    agent_proc.wait(timeout=5)
-                except Exception:
-                    agent_proc.kill()
-                logger.debug("终止 maafw agent 子进程")
-            except Exception as agent_err:
-                logger.warning("终止 maafw agent 失败: %s", agent_err)
-            finally:
-                maafw.agent_thread = None
-
-        agent_output_thread = getattr(maafw, "agent_output_thread", None)
-        if agent_output_thread:
-            try:
-                agent_output_thread.join(timeout=0.2)
-            except Exception as e:
-                logger.warning("等待 agent 输出线程退出失败: %s", e)
-            finally:
-                maafw.agent_output_thread = None
+        if maafw:
+            maafw.force_shutdown()
 
     def _stop_notice_thread(self, send_thread):
         """关闭通知线程，确保队列循环退出。"""

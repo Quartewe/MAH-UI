@@ -12,7 +12,7 @@ import time as _time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict
-from PySide6.QtCore import QCoreApplication, QObject, QTimer
+from PySide6.QtCore import QObject, QTimer, Signal
 from app.common.constants import (
     POST_ACTION,
     _CONTROLLER_,
@@ -70,6 +70,8 @@ def _ndarray_to_png_bytes(ndarray) -> bytes | None:
 class TaskFlowRunner(QObject):
     """负责执行任务流的运行时组件"""
 
+    close_requested = Signal()
+
     def __init__(
         self,
         task_service: TaskService,
@@ -100,6 +102,10 @@ class TaskFlowRunner(QObject):
         self.need_stop = False
         self.monitor_need_stop = False
         self._is_running = False
+        self._execution_task: asyncio.Task | None = None
+        self._stop_future: asyncio.Task | None = None
+        self._shutdown_requested = False
+        self._close_software_requested = False
         # 防止同一次任务流退出时重复发射“结束”信号（幂等保护）
         self._task_flow_finished_emitted: bool = False
         self._next_config_to_run: str | None = None
@@ -241,10 +247,15 @@ class TaskFlowRunner(QObject):
 
         :param start_task_id: 可选，指定从某个任务开始执行，其前面的任务会被跳过。
         """
-        if self._is_running:
+        if self._shutdown_requested or self._is_running or (
+            self._stop_future is not None and not self._stop_future.done()
+        ):
             logger.warning("任务流已经在运行，忽略新的启动请求")
             return
         self._is_running = True
+        self._execution_task = asyncio.current_task()
+        self._stop_future = None
+        self._close_software_requested = False
         self.need_stop = False
         self._manual_stop = False
         self._task_flow_finished_emitted = False
@@ -350,6 +361,8 @@ class TaskFlowRunner(QObject):
             if not await self.load_resources(resource_cfg.task_option):
                 logger.error("资源加载失败")
                 return
+            if self.need_stop:
+                return
             logger.info("资源加载完成")
 
             # 构建默认 override，并在资源加载后完成 agent/custom 初始化
@@ -373,6 +386,8 @@ class TaskFlowRunner(QObject):
             connected = await self.connect_device(
                 controller_cfg.task_option, resource_target=resource_target
             )
+            if self.need_stop:
+                return
             if not connected:
                 logger.error("设备连接失败")
                 send_notice(
@@ -599,19 +614,11 @@ class TaskFlowRunner(QObject):
             except Exception as exc:
                 logger.error(f"完成后操作执行失败: {exc}")
 
-            # 在调用 stop_task 之前保存 _manual_stop 标志，避免被覆盖
-            # 因为 stop_task 可能会在 finally 块中被调用，但我们需要保留手动停止的状态
-            was_manual_stop = self._manual_stop
-
-            # 在 finally 块中调用 stop_task
-            # 如果 _manual_stop 已经是 True，说明是手动停止，stop_task 会直接返回（因为 need_stop 已经是 True）
-            # 如果 _manual_stop 是 False，说明是正常完成或异常退出，调用 stop_task 时也不设置 manual
-            await self.stop_task()
-
-            # 恢复 _manual_stop 标志（防止 stop_task 中的逻辑意外修改）
-            self._manual_stop = was_manual_stop
-
-            self._is_running = False
+            try:
+                await self.stop_task(post_stop=False)
+            finally:
+                self._is_running = False
+                self._execution_task = None
 
             # 清除所有任务状态
             all_tasks = self.task_service.get_tasks()
@@ -619,9 +626,15 @@ class TaskFlowRunner(QObject):
                 if not task.is_base_task():
                     signalBus.task_status_changed.emit(task.item_id, "")
 
+            if self._close_software_requested:
+                self._close_software_requested = False
+                self._next_config_to_run = None
+                self.close_requested.emit()
+                return
+
             next_config = self._next_config_to_run
             self._next_config_to_run = None
-            if next_config:
+            if next_config and not self._shutdown_requested:
                 logger.info(
                     "完成后自动启动配置: %s（等待 %.2f 秒）",
                     next_config,
@@ -872,8 +885,7 @@ class TaskFlowRunner(QObject):
             return True
 
         signalBus.log_output.emit("INFO", self.tr("Starting to load custom components..."))
-        self.maafw.resource.clear_custom_recognition()
-        self.maafw.resource.clear_custom_action()
+        self.maafw.clear_resource_custom()
 
         custom_config_path = self.task_service.interface.get("custom", "")
         if custom_config_path:
@@ -930,7 +942,9 @@ class TaskFlowRunner(QObject):
             signalBus.log_output.emit("ERROR", self.tr("Pipeline entry is empty"))
             return False
 
-        if self._is_running:
+        if self._shutdown_requested or self._is_running or (
+            self._stop_future is not None and not self._stop_future.done()
+        ):
             logger.warning("任务流执行中，拒绝插件 pipeline 调用: %s", entry_text)
             signalBus.log_output.emit(
                 "WARNING",
@@ -976,15 +990,17 @@ class TaskFlowRunner(QObject):
             return False
 
         try:
+            self._is_running = True
+            self._execution_task = asyncio.current_task()
+            self._stop_future = None
             # 保证插件执行使用干净运行时，避免残留的 tasker/agent 干扰。
-            try:
-                await self.maafw.stop_task()
-            except Exception as exc:
-                logger.debug("插件 pipeline 前置清理失败（忽略）: %s", exc)
+            await self.maafw.stop_task()
 
             logger.info("插件触发 pipeline 任务: %s", entry_text)
             if not await self.load_resources(resource_cfg.task_option):
                 logger.error("插件 pipeline 任务加载资源失败")
+                return False
+            if self.need_stop:
                 return False
 
             self._build_default_pipeline_override(
@@ -1005,6 +1021,8 @@ class TaskFlowRunner(QObject):
                 controller_cfg.task_option,
                 resource_target=resource_target,
             )
+            if self.need_stop:
+                return False
             if not connected:
                 logger.error("插件 pipeline 任务连接设备失败")
                 return False
@@ -1028,15 +1046,16 @@ class TaskFlowRunner(QObject):
             return bool(ok)
         finally:
             self._stop_task_timeout()
-            if reset_runtime_after_task:
-                try:
-                    await self.maafw.stop_task()
-                except Exception as exc:
-                    logger.warning("插件 pipeline 收尾失败: %s", exc)
-            if self.fs_signal_bus:
-                self.fs_signal_bus.fs_start_button_status.emit(
-                    {"text": "START", "status": "enabled"}
-                )
+            try:
+                if reset_runtime_after_task:
+                    await self.maafw.stop_task(post_stop=False)
+            finally:
+                self._is_running = False
+                self._execution_task = None
+                if self.fs_signal_bus:
+                    self.fs_signal_bus.fs_start_button_status.emit(
+                        {"text": "START", "status": "enabled"}
+                    )
 
     @property
     def is_running(self) -> bool:
@@ -1048,6 +1067,8 @@ class TaskFlowRunner(QObject):
         resource_target: str | None = None,
     ):
         """连接 MaaFW 控制器"""
+        if self.need_stop or self._shutdown_requested:
+            return False
         # 连接前置检查：若控制器需要管理员权限但当前不是管理员，则直接中止
         self._connect_error_reason = None
         controller_name = ""
@@ -1200,7 +1221,7 @@ class TaskFlowRunner(QObject):
         else:
             raise ValueError("不支持的控制器类型")
 
-        if not controller or not self.maafw.controller:
+        if self.need_stop or not controller or not self.maafw.controller:
             return False
 
         if display_short_side or display_long_side:
@@ -1219,8 +1240,9 @@ class TaskFlowRunner(QObject):
 
     async def load_resources(self, resource_raw: Dict[str, Any]):
         """根据配置加载资源"""
-        if self.maafw.resource:
-            self.maafw.resource.clear()
+        if self.need_stop or self._shutdown_requested:
+            return False
+        self.maafw.clear_resource()
 
         resource_target = resource_raw.get("resource")
         resource_path = []
@@ -1294,6 +1316,8 @@ class TaskFlowRunner(QObject):
             return False
 
         for path_item in resource_path:
+            if self.need_stop:
+                return False
             # 所有资源路径均为相对路径：优先相对于当前 bundle.path，再回落到项目根目录
             bundle_path_str = self.bundle_path or "./"
 
@@ -1327,6 +1351,8 @@ class TaskFlowRunner(QObject):
             res_cfg = self.task_service.get_task(_RESOURCE_)
             gpu_idx = res_cfg.task_option.get("gpu", -1) if res_cfg else -1
             await self.maafw.load_resource(resource, gpu_idx)
+            if self.need_stop:
+                return False
             logger.debug(f"资源加载完成: {resource}")
         # v2.2.0：控制器 attach_resource_path，在 resource.path 加载完成后额外加载
         bundle_path_str = self.bundle_path or "./"
@@ -1345,10 +1371,12 @@ class TaskFlowRunner(QObject):
                 continue
             logger.debug(f"加载控制器附加资源: {resource}")
             await self.maafw.load_resource(resource, gpu_idx)
-        return True
+        return not self.need_stop
 
     async def run_task(self, task_id: str, skip_speedrun: bool = False):
         """执行指定任务"""
+        if self.need_stop:
+            return False
         task = self.task_service.get_task(task_id)
         if not task:
             logger.error(f"任务 ID '{task_id}' 不存在")
@@ -1417,7 +1445,7 @@ class TaskFlowRunner(QObject):
         if self._current_task_ok:
             self._record_speedrun_runtime(task)
 
-    async def stop_task(self, *, manual: bool = False):
+    async def stop_task(self, *, manual: bool = False, post_stop: bool = True):
         """停止当前正在运行的任务
 
         Args:
@@ -1426,22 +1454,56 @@ class TaskFlowRunner(QObject):
         if manual:
             # 在任何情况下都记录手动停止的意图，避免后续错误发送通知
             self._manual_stop = True
-        if self.need_stop:
-            return
+        if self._stop_future is not None:
+            pending_stop = self._stop_future
+            try:
+                await asyncio.shield(pending_stop)
+            except Exception:
+                if self._stop_future is pending_stop:
+                    self._stop_future = None
+                raise
+            # A queued native initialization may finish after this cleanup round.
+            # Once its owning coroutine resumes, reclaim any objects it published.
+            if not self.maafw.has_active_runtime():
+                return
+            if self._stop_future is pending_stop:
+                self._stop_future = None
+            else:
+                return await self.stop_task(manual=manual, post_stop=post_stop)
         self.need_stop = True
+        pending_stop = asyncio.create_task(self._stop_runtime(post_stop=post_stop))
+        self._stop_future = pending_stop
+        try:
+            await asyncio.shield(pending_stop)
+        except Exception:
+            if self._stop_future is pending_stop:
+                self._stop_future = None
+            raise
+
+    async def _stop_runtime(self, *, post_stop: bool):
         self._stop_task_timeout()
         if self.fs_signal_bus:
             signalBus.log_output.emit("INFO", self.tr("Stopping task..."))
             self.fs_signal_bus.fs_start_button_status.emit(
                 {"text": "STOP", "status": "disabled"}
             )
-        await self.maafw.stop_task()
+        await self.maafw.stop_task(post_stop=post_stop)
         if self.fs_signal_bus:
             self.fs_signal_bus.fs_start_button_status.emit(
                 {"text": "START", "status": "enabled"}
             )
-        self._is_running = False
+        if self._execution_task is None:
+            self._is_running = False
         logger.info("任务流停止")
+
+    async def close_runtime(self):
+        """Finish the active coroutine before the window releases native objects."""
+        self._shutdown_requested = True
+        execution_task = self._execution_task
+        await self.stop_task(manual=True)
+        if execution_task is not None and execution_task is not asyncio.current_task():
+            await asyncio.shield(execution_task)
+        await asyncio.to_thread(self.maafw.force_shutdown)
 
     def _start_task_timeout(self, entry: str):
         """开始任务超时计时，每小时检查一次（单任务模式下不启动）"""
@@ -1615,6 +1677,8 @@ class TaskFlowRunner(QObject):
         found_device = await self._auto_find_adb_device(
             controller_raw, controller_type, controller_config
         )
+        if self.need_stop or self._shutdown_requested:
+            return False
         if found_device:
             self._save_device_to_config(controller_raw, controller_name, found_device)
             controller_config = controller_raw[controller_name]
@@ -1657,16 +1721,19 @@ class TaskFlowRunner(QObject):
         screen_method = normalize_input_method(raw_screen_method)
         config = controller_config.get("config", {})
 
-        if await self.maafw.connect_adb(
+        connected = await self.maafw.connect_adb(
             adb_path,
             address,
             screen_method,
             input_method,
             config,
-        ):
+        )
+        if self.need_stop or self._shutdown_requested:
+            return False
+        if connected:
             # 连接成功后额外等待 5 秒，防止程序初始化未完成
             await asyncio.sleep(5)
-            return True
+            return not (self.need_stop or self._shutdown_requested)
         elif controller_config.get("emulator_path", ""):
             logger.info("尝试启动模拟器")
             signalBus.log_output.emit("INFO", self.tr("try to start emulator"))
@@ -1687,16 +1754,19 @@ class TaskFlowRunner(QObject):
                 if poll_ok:
                     # 轮询连接成功后额外等待 5 秒，防止程序初始化未完成
                     await asyncio.sleep(5)
-                    return True
+                    return not (self.need_stop or self._shutdown_requested)
                 if self.need_stop:
                     return False
             else:
-                if await self.maafw.connect_adb(
+                connected = await self.maafw.connect_adb(
                     adb_path, address, screen_method, input_method, config,
-                ):
+                )
+                if self.need_stop or self._shutdown_requested:
+                    return False
+                if connected:
                     # 启动模拟器后首次直接连接成功时，额外等待 5 秒
                     await asyncio.sleep(5)
-                    return True
+                    return not (self.need_stop or self._shutdown_requested)
         signalBus.log_output.emit("ERROR", self.tr("Device connection failed"))
         return False
 
@@ -1784,6 +1854,8 @@ class TaskFlowRunner(QObject):
         found_device = await self._auto_find_win32_window(
             controller_raw, controller_type, controller_name, controller_config
         )
+        if self.need_stop or self._shutdown_requested:
+            return False
         if found_device:
             self._save_device_to_config(controller_raw, controller_name, found_device)
             controller_config = controller_raw[controller_name]
@@ -1806,6 +1878,8 @@ class TaskFlowRunner(QObject):
                 mouse_method,
                 keyboard_method,
             )
+            if self.need_stop or self._shutdown_requested:
+                return False
             if not connect_success:
                 signalBus.log_output.emit("ERROR", self.tr("Device connection failed"))
             return bool(connect_success)
@@ -1829,6 +1903,8 @@ class TaskFlowRunner(QObject):
             found = await self._auto_find_win32_window(
                 controller_raw, controller_type, controller_name, controller_config
             )
+            if self.need_stop or self._shutdown_requested:
+                return False
             if not found:
                 return False
             self._save_device_to_config(controller_raw, controller_name, found)
@@ -1839,9 +1915,10 @@ class TaskFlowRunner(QObject):
             )
             if not hwnd:
                 return False
-            return await self.maafw.connect_win32hwnd(
+            connected = await self.maafw.connect_win32hwnd(
                 hwnd, screencap_method, mouse_method, keyboard_method
             )
+            return connected and not (self.need_stop or self._shutdown_requested)
 
         if wait_program_start > 0:
             poll_ok = await self._poll_connect(
@@ -1926,6 +2003,8 @@ class TaskFlowRunner(QObject):
         found_device = await self._auto_find_win32_window(
             controller_raw, controller_type, controller_name, controller_config
         )
+        if self.need_stop or self._shutdown_requested:
+            return False
         if found_device:
             self._save_device_to_config(controller_raw, controller_name, found_device)
             controller_config = controller_raw[controller_name]
@@ -1941,6 +2020,8 @@ class TaskFlowRunner(QObject):
             connect_success = await self.maafw.connect_gamepad(
                 hwnd, gamepad_type, screencap_method
             )
+            if self.need_stop or self._shutdown_requested:
+                return False
             if not connect_success:
                 signalBus.log_output.emit("ERROR", self.tr("Device connection failed"))
             return bool(connect_success)
@@ -1968,6 +2049,8 @@ class TaskFlowRunner(QObject):
         found_after_launch = await self._auto_find_win32_window(
             controller_raw, controller_type, controller_name, controller_config
         )
+        if self.need_stop or self._shutdown_requested:
+            return False
         if not found_after_launch:
             logger.error("启动程序后未找到与配置匹配的窗口")
             signalBus.log_output.emit("ERROR", self.tr("Device connection failed"))
@@ -1987,6 +2070,8 @@ class TaskFlowRunner(QObject):
         connect_success = await self.maafw.connect_gamepad(
             hwnd, gamepad_type, screencap_method
         )
+        if self.need_stop or self._shutdown_requested:
+            return False
         if not connect_success:
             signalBus.log_output.emit("ERROR", self.tr("Device connection failed"))
         return bool(connect_success)
@@ -2056,7 +2141,10 @@ class TaskFlowRunner(QObject):
         )
         signalBus.log_output.emit("INFO", msg)
 
-        if await self.maafw.connect_playcover(address, uuid):
+        connected = await self.maafw.connect_playcover(address, uuid)
+        if self.need_stop or self._shutdown_requested:
+            return False
+        if connected:
             logger.info("PlayCover 连接成功")
             signalBus.log_output.emit(
                 "INFO", self.tr("PlayCover connected successfully")
@@ -2276,7 +2364,10 @@ class TaskFlowRunner(QObject):
             if since_last_try >= retry_interval:
                 since_last_try = 0
                 try:
-                    if await connect_coro_fn():
+                    connected = await connect_coro_fn()
+                    if self.need_stop or self._shutdown_requested:
+                        return False
+                    if connected:
                         signalBus.log_output.emit(
                             "INFO", self.tr("Device connected successfully")
                         )
@@ -2287,8 +2378,13 @@ class TaskFlowRunner(QObject):
             await asyncio.sleep(1)
 
         # 最后再尝试一次
+        if self.need_stop or self._shutdown_requested:
+            return False
         try:
-            if await connect_coro_fn():
+            connected = await connect_coro_fn()
+            if self.need_stop or self._shutdown_requested:
+                return False
+            if connected:
                 signalBus.log_output.emit(
                     "INFO", self.tr("Device connected successfully")
                 )
@@ -2637,16 +2733,10 @@ class TaskFlowRunner(QObject):
             logger.warning(f"切换至配置 {config_id} 失败")
 
     async def _close_software(self) -> None:
-        """发出退出信号让程序自身关闭"""
-        app = QCoreApplication.instance()
-        if not app:
-            logger.warning("完成后关闭软件: 无法获取 QCoreApplication 实例")
-            return
-
+        """在任务流 finally 完成清理后请求主窗口关闭。"""
         logger.debug("完成后关闭软件: 等待通知发送完成")
         await self._wait_for_notice_delivery()
-        logger.debug("完成后关闭软件: 退出应用")
-        app.quit()
+        self._close_software_requested = True
 
     async def _wait_for_notice_delivery(self, timeout: float = 10.0) -> None:
         """等待通知线程将当前队列中的消息发送完毕"""

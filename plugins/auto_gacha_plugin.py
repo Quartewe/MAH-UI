@@ -28,6 +28,7 @@ from qfluentwidgets import (
 
 from app.core.plugins.plugin_base import PluginBase, PluginContext, PluginMeta
 from app.view.task_interface.components.MonitorWidget import MonitorWidget
+from app.utils.screencap_lock import capture_image, screencap_guard, snapshot_cached_image
 from app.utils.startup_dialog import (
     DialogButton,
     StartupDialog,
@@ -682,28 +683,14 @@ class AutoGachaPlugin(PluginBase):
         return None
 
     def _capture_cached_frame_pixmap(self) -> QPixmap | None:
-        controller = self._get_controller()
-        if controller is None:
-            return None
-
-        cached = None
         try:
-            cached_attr = getattr(controller, "cached_image", None)
-            if cached_attr is not None:
-                cached = cached_attr() if callable(cached_attr) else cached_attr
+            with screencap_guard():
+                controller = self._get_controller()
+                cached = snapshot_cached_image(controller)
+                if cached is None and controller is not None:
+                    cached = capture_image(controller)
         except Exception:
             cached = None
-
-        # cached_image 为空时兜底抓取一帧，避免统计项只有标题没有图片。
-        if cached is None:
-            try:
-                post_screencap = getattr(controller, "post_screencap", None)
-                if post_screencap is not None:
-                    raw = post_screencap().wait().get()
-                    if raw is not None:
-                        cached = raw
-            except Exception:
-                cached = None
 
         if cached is None:
             return None
