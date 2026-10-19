@@ -113,6 +113,7 @@ def coordinator_probe(config_types):
     cls._resolve_interface_path = Mock(return_value=None)
     cls._handle_config_load_error = Mock(return_value=True)
     cls._on_config_changed = Mock()
+    cls._initialize_bootstrap_presets = Mock()
     cls._connect_signals = Mock()
     cls._cleanup_invalid_bundles = Mock()
     return cls, namespace, service

@@ -136,6 +136,9 @@ class ConfigService:
         self.signal_bus = signal_bus
         self._main_config: Optional[Dict[str, Any]] = None
         self._config_changed_callback: Optional[Callable[[str], None]] = None
+        self._bootstrap_presets = []
+        self._bootstrap_configs: Dict[str, ConfigItem] = {}
+        self._bootstrap_current_id = ""
 
         # 加载主配置
         self.load_main_config()
@@ -145,18 +148,60 @@ class ConfigService:
             bundle_dict = self._main_config.get("bundle", {}) or {}
             first_bundle_name = next(iter(bundle_dict.keys()), "Default Bundle")
 
-            # 子配置中仅保存 bundle 名称，由 ConfigService 通过主配置解析详情
-            default_config_item = ConfigItem(
-                name="Default Config",
-                item_id=ConfigItem.generate_id(),
-                tasks=[],
-                know_task=[],
-                bundle=first_bundle_name,
-            )
+            from app.core.utils.task_catalog import usable_presets, unique_config_name
+            presets = usable_presets(self.repo.interface)
+            used_names = set()
+            created = []
+            for preset in presets or [None]:
+                name = unique_config_name(
+                    (preset.get("label") or preset["name"]) if preset else "Default Config",
+                    used_names,
+                )
+                known = [task["name"] for task in self.repo.interface.get("task", [])
+                         if isinstance(task, dict) and isinstance(task.get("name"), str)] if preset else []
+                config = ConfigItem(name, ConfigItem.generate_id(), [], known, first_bundle_name)
+                if preset:
+                    # First-run presets remain unpublished until every task list is ready.
+                    self._bootstrap_configs[config.item_id] = config
+                config_id = self.create_config(config)
+                if not config_id:
+                    raise OSError("Could not create initial configuration")
+                used_names.add(name)
+                created.append(config_id)
+                if preset:
+                    self._bootstrap_presets.append((config_id, deepcopy(preset)))
+            self.current_config_id = created[0]
 
-            self._main_config["config_list"].append(default_config_item.item_id)
-            self._main_config["curr_config_id"] = default_config_item.item_id
-            self.current_config_id = self.create_config(default_config_item)
+    def get_bootstrap_presets(self):
+        """Retain first-run work until complete configurations are published."""
+        return deepcopy(self._bootstrap_presets)
+
+    def finalize_bootstrap_presets(self) -> bool:
+        """Write complete first-run configs before publishing their main index."""
+        if not self._bootstrap_presets:
+            return True
+
+        config_ids = [config_id for config_id, _ in self._bootstrap_presets]
+        for config_id in config_ids:
+            config = self._bootstrap_configs[config_id]
+            if not self.repo.save_config(config_id, config.to_dict()):
+                return False
+
+        main_config = deepcopy(self._main_config)
+        main_config["config_list"] = list(main_config.get("config_list", []))
+        main_config["config_list"].extend(
+            config_id for config_id in config_ids
+            if config_id not in main_config["config_list"]
+        )
+        main_config["curr_config_id"] = config_ids[0]
+        if not self.repo.save_main_config(main_config):
+            return False
+
+        self._main_config = main_config
+        self._bootstrap_presets = []
+        self._bootstrap_configs.clear()
+        self._bootstrap_current_id = ""
+        return True
 
     def register_on_change(self, callback: Callable[[str], None]) -> None:
         """注册配置变更回调，供服务协调器触发内部同步。"""
@@ -178,6 +223,8 @@ class ConfigService:
     @property
     def current_config_id(self) -> str:
         """获取当前配置ID"""
+        if self._bootstrap_configs:
+            return self._bootstrap_current_id
         return self._main_config.get("curr_config_id", "") if self._main_config else ""
 
     @current_config_id.setter
@@ -185,6 +232,10 @@ class ConfigService:
         """设置当前配置ID"""
         if self._main_config is None:
             return False
+
+        if value in self._bootstrap_configs:
+            self._bootstrap_current_id = value
+            return True
 
         # 验证配置ID是否存在
         if value and value not in self._main_config.get("config_list", []):
@@ -207,6 +258,8 @@ class ConfigService:
 
     def get_config(self, config_id: str) -> Optional[ConfigItem]:
         """获取指定配置"""
+        if config_id in self._bootstrap_configs:
+            return deepcopy(self._bootstrap_configs[config_id])
         config_data = self.repo.load_config(config_id)
         if not config_data:
             return None
@@ -231,6 +284,10 @@ class ConfigService:
         """保存指定配置"""
         if self._main_config is None:
             return False
+
+        if config_id in self._bootstrap_configs:
+            self._bootstrap_configs[config_id] = deepcopy(config_data)
+            return True
 
         # 如果配置ID不在主配置列表中，添加到主配置
         if config_id not in self._main_config.get("config_list", []):

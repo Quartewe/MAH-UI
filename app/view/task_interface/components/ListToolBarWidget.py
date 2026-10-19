@@ -226,7 +226,10 @@ class ConfigListToolBarWidget(BaseListToolBarWidget):
             cfg = dlg.get_config_item()
             if cfg:
                 preset_name = dlg.get_selected_preset_name()
-                self.service_coordinator.add_config(cfg, preset_name=preset_name)
+                self.service_coordinator.add_config(
+                    cfg, preset_name=preset_name,
+                    preset_index=dlg.get_selected_preset_index(),
+                )
 
     def remove_config(self):
         """移除配置项"""
@@ -367,13 +370,13 @@ class TaskListToolBarWidget(BaseListToolBarWidget):
             )
             return
         dlg = AddTaskDialog(
-            task_map=filtered_task_map, interface=interface, parent=self.window()
+            task_map=filtered_task_map, interface=interface, parent=self.window(),
+            interface_path=getattr(self.service_coordinator, "_interface_path", None),
         )
         if dlg.exec():
-            new_task = dlg.get_task_item()
-            if new_task:
-                # 持久化到服务层
-                self.service_coordinator.modify_task(new_task, idx)
+            new_tasks = dlg.get_task_items()
+            if new_tasks:
+                self.service_coordinator.insert_tasks(new_tasks, idx)
 
     def _filter_task_map_by_mode(
         self, task_map: dict[str, dict], interface: dict | None
@@ -530,24 +533,7 @@ class TaskListToolBarWidget(BaseListToolBarWidget):
             self.task_list.update_list()
 
     def remove_selected_task(self):
-        cur = self.task_list.currentItem()
-        if not cur:
-            return
-        widget = self.task_list.itemWidget(cur)
-        if not widget or not isinstance(widget, TaskListItem):
-            return
-        task_id = widget.task.item_id if widget.task else None
-        if not task_id:
-            return
-        elif widget.task.is_base_task():
-            from app.common.signal_bus import signalBus
-
-            signalBus.info_bar_requested.emit(
-                "warning",
-                self.tr(
-                    "Base tasks (Resource, Post-Task) cannot be deleted (ID: {id})"
-                ).format(id=task_id),
-            )
-            return False
-        # 删除通过服务层执行，视图会通过fs系列信号刷新
-        self.service_coordinator.delete_task(task_id)
+        task_ids = self.task_list.selected_task_ids()
+        if task_ids:
+            return self.service_coordinator.delete_tasks(task_ids)
+        return []

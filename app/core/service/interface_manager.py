@@ -379,7 +379,7 @@ class InterfaceManager:
     def _resolve_imports(self) -> None:
         """
         解析 interface 的 import 字段：
-        按顺序加载每个路径对应的 PI 文件，仅合并其中的 task 和 option 到当前配置。
+        按顺序加载每个路径对应的 PI 文件，合并 task、option、preset 和 group。
         路径为相对于 interface 同目录的相对路径。
         """
         import_paths = self._original_interface.get("import")
@@ -411,7 +411,7 @@ class InterfaceManager:
                 logger.warning(f"加载 import 文件失败 {target}: {e}")
                 continue
 
-            # 仅合并 task、option 和 preset
+            # 合并任务、选项、预设和分组，保留主文件的同名分组定义。
             if isinstance(imported.get("task"), list):
                 base_tasks = self._original_interface.setdefault("task", [])
                 if not isinstance(base_tasks, list):
@@ -430,6 +430,20 @@ class InterfaceManager:
                     base_preset = []
                     self._original_interface["preset"] = base_preset
                 base_preset.extend(imported["preset"])
+            if isinstance(imported.get("group"), list):
+                base_groups = self._original_interface.setdefault("group", [])
+                if not isinstance(base_groups, list):
+                    base_groups = []
+                    self._original_interface["group"] = base_groups
+                seen = {group.get("name") for group in base_groups
+                        if isinstance(group, dict) and isinstance(group.get("name"), str)}
+                for group in imported["group"]:
+                    if not isinstance(group, dict) or not isinstance(group.get("name"), str):
+                        continue
+                    name = group["name"].strip()
+                    if name and name not in seen:
+                        base_groups.append(deepcopy({**group, "name": name}))
+                        seen.add(name)
 
         # 合并完成后移除 import 字段，避免下游误用
         self._original_interface.pop("import", None)

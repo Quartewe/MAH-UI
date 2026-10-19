@@ -119,6 +119,7 @@ class TaskDragListWidget(BaseListWidget):
             filter_mode if filter_mode in ("all", "normal", "special") else "all"
         )
         self._persist_changes = True  # 特殊任务也保存状态
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setDragEnabled(True)
         self.setAcceptDrops(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
@@ -184,6 +185,16 @@ class TaskDragListWidget(BaseListWidget):
 
     def _on_item_selected_to_service(self, item_id: str):
         self.service_coordinator.select_task(item_id)
+
+    def selected_task_ids(self) -> list[str]:
+        """Highlighted editable rows; execution checkboxes do not select deletion."""
+        result = []
+        for row in range(self.count()):
+            item = self.item(row)
+            widget = self.itemWidget(item)
+            if item.isSelected() and isinstance(widget, TaskListItem) and not widget.task.is_base_task():
+                result.append(widget.task.item_id)
+        return result
 
     def _should_include(self, task: TaskItem) -> bool:
         """判断任务是否应显示在当前列表。

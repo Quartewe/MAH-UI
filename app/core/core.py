@@ -84,6 +84,7 @@ class ServiceCoordinator:
                 # 重置失败，抛出原始错误
                 raise
         
+        self._initialize_bootstrap_presets()
         self.option_service = OptionService(self.task_service, self.signal_bus)
         self.config_service.register_on_change(self._on_config_changed)
 
@@ -676,38 +677,69 @@ class ServiceCoordinator:
         logger.error(f"保存主配置失败，bundle '{bundle_name}' 未被删除")
         return False
 
-    def get_presets(self) -> List[Dict[str, Any]]:
+    def get_presets(self, bundle_name: str | None = None) -> List[Dict[str, Any]]:
         """获取 interface 中定义的所有预设配置列表。
 
         Returns:
             预设列表，每个元素是一个预设字典（含 name, label, description, icon, task 等字段）。
             如果没有预设则返回空列表。
         """
+        if bundle_name:
+            path = self._resolve_interface_path_from_bundle(bundle_name)
+            if path is None:
+                raise FileNotFoundError(f"Interface not found for bundle: {bundle_name}")
+            if path and (self._interface_path is None or Path(path).resolve() != Path(self._interface_path).resolve()):
+                from app.core.utils.task_catalog import read_bundle_presets
+                return read_bundle_presets(path)
         presets = self._interface.get("preset", [])
         if not isinstance(presets, list):
             return []
         return presets
 
-    def add_config(self, config_item: ConfigItem, preset_name: str | None = None) -> str:
+    def _initialize_bootstrap_presets(self) -> None:
+        pairs = self.config_service.get_bootstrap_presets()
+        if not pairs:
+            return
+        first_id = pairs[0][0]
+        for config_id, preset in pairs:
+            self.config_service.current_config_id = config_id
+            if not self.task_service.init_config_from_preset(preset):
+                raise OSError("Could not initialize preset configuration")
+        self.config_service.current_config_id = first_id
+        self.task_service.on_config_changed(first_id)
+        if not self.config_service.finalize_bootstrap_presets():
+            raise OSError("Could not save initial preset configurations")
+
+    def add_config(
+        self, config_item: ConfigItem, preset_name: str | None = None,
+        preset_index: int | None = None,
+    ) -> str:
         """添加配置，传入 ConfigItem 对象，返回新配置ID
 
         Args:
             config_item: 配置项对象
             preset_name: 可选的预设名称。如果指定，则在初始化任务后应用预设的勾选状态和选项值。
+            preset_index: 可选的预设目录行号，用于区分同名预设。
         """
         new_id = self.config_service.create_config(config_item)
         if new_id:
             # Select the new config
             self.config_service.current_config_id = new_id
 
-            # Initialize the new config with tasks from interface
-            self.task_service.init_new_config()
-
-            # Apply preset if specified
-            if preset_name:
-                preset = self._find_preset(preset_name)
-                if preset:
-                    self.task_service.apply_preset(preset)
+            # The config callback has selected this bundle's interface before lookup.
+            preset = self._find_preset(preset_name) if preset_name else None
+            if preset_index is not None:
+                from app.core.utils.task_catalog import usable_presets
+                catalog = usable_presets(self._interface, include_default=True)
+                if not 0 <= preset_index < len(catalog) or catalog[preset_index]["name"] != preset_name:
+                    return ""
+                preset = catalog[preset_index]
+            initialized = (
+                self.task_service.init_config_from_preset(preset)
+                if preset else self.task_service.init_new_config()
+            )
+            if not initialized:
+                return ""
 
             # Notify UI incrementally
             self.fs_signal_bus.fs_config_added.emit(
@@ -822,6 +854,18 @@ class ServiceCoordinator:
         if ok:
             self.fs_signal_bus.fs_task_removed.emit(task_id)
         return ok
+
+    def insert_tasks(self, tasks: List[TaskItem], idx: int = -2) -> List[TaskItem]:
+        inserted = self.task_service.insert_tasks(tasks, idx)
+        for task in inserted:
+            self.fs_signal_bus.fs_task_modified.emit(task)
+        return inserted
+
+    def delete_tasks(self, task_ids: List[str]) -> List[str]:
+        removed = self.task_service.delete_tasks(task_ids)
+        for task_id in removed:
+            self.fs_signal_bus.fs_task_removed.emit(task_id)
+        return removed
 
     def select_task(self, task_id: str) -> bool:
         """选中任务，传入 task id，并自动检查已知任务"""

@@ -967,11 +967,12 @@ class TaskListItem(BaseListItem):
             return
 
         dlg = AddTaskDialog(
-            task_map=filtered_task_map, interface=interface, parent=self.window()
+            task_map=filtered_task_map, interface=interface, parent=self.window(),
+            interface_path=getattr(self.service_coordinator, "_interface_path", None),
         )
         if dlg.exec():
-            new_task = dlg.get_task_item()
-            if new_task:
+            new_tasks = dlg.get_task_items()
+            if new_tasks:
                 # 在对话框关闭后重新获取任务列表和索引（因为列表可能在对话框打开期间发生了变化）
                 all_tasks = self.service_coordinator.task.get_tasks()
                 current_idx = -1
@@ -992,11 +993,11 @@ class TaskListItem(BaseListItem):
                     from app.utils.logger import logger
 
                     logger.info(
-                        f"找到任务 {current_task_id} 在索引 {current_idx}，将在索引 {insert_idx} 插入新任务 '{new_task.name}'"
+                        f"找到任务 {current_task_id} 在索引 {current_idx}，将在索引 {insert_idx} 插入 {len(new_tasks)} 项任务"
                     )
 
                 # 插入到指定位置
-                self.service_coordinator.modify_task(new_task, insert_idx)
+                self.service_coordinator.insert_tasks(new_tasks, insert_idx)
 
     def _create_status_widget(self):
         """创建状态标志组件"""

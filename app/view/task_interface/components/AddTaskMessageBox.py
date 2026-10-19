@@ -1,5 +1,8 @@
-from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QFileDialog, QSizePolicy
-from PySide6.QtCore import Qt
+from copy import deepcopy
+from pathlib import Path
+from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QFileDialog, QSizePolicy, QWidget
+from PySide6.QtCore import Qt, QEvent
+from PySide6.QtGui import QIcon
 from qfluentwidgets import (
     MessageBoxBase,
     LineEdit,
@@ -10,6 +13,10 @@ from qfluentwidgets import (
     FluentIcon as FIF,
     InfoBar,
     InfoBarPosition,
+    ScrollArea,
+    SimpleCardWidget,
+    FlowLayout,
+    TogglePushButton,
 )
 import jsonc
 from app.core.Item import TaskItem, ConfigItem
@@ -17,6 +24,7 @@ from app.common.constants import _RESOURCE_, _CONTROLLER_, POST_ACTION
 from app.common.config import cfg
 from app.core.core import ServiceCoordinator
 from app.common.signal_bus import signalBus
+from app.core.utils.task_catalog import DEFAULT_GROUP, grouped_task_catalog, usable_presets, unique_config_name
 
 
 class BaseAddDialog(MessageBoxBase):
@@ -116,7 +124,9 @@ class AddConfigDialog(BaseAddDialog):
         self.preset_combo = ComboBox(self)
         self._presets: list[dict] = []
         self._selected_preset_name: str | None = None
+        self._selected_preset_index: int | None = None
         self._load_presets()
+        self.resource_combo.currentTextChanged.connect(lambda _name: self._load_presets())
 
         self.preset_layout.addWidget(self.preset_label)
         self.preset_layout.addWidget(self.preset_combo)
@@ -152,6 +162,7 @@ class AddConfigDialog(BaseAddDialog):
         self.preset_combo.clear()
         self._presets = []
         self._selected_preset_name = None
+        self._selected_preset_index = None
 
         # 默认选项：不使用预设
         default_label = self.tr("Default (all tasks)")
@@ -159,16 +170,20 @@ class AddConfigDialog(BaseAddDialog):
 
         # 从 service_coordinator 获取预设列表
         if self._service_coordinator:
-            presets = self._service_coordinator.get_presets()
-            if isinstance(presets, list):
-                self._presets = presets
-                for preset in presets:
-                    if not isinstance(preset, dict):
-                        continue
-                    # 显示 label（如果有），否则使用 name
-                    display_name = preset.get("label") or preset.get("name", "")
-                    if display_name:
-                        self.preset_combo.addItem(display_name)
+            try:
+                presets = self._service_coordinator.get_presets(self.resource_combo.currentText())
+            except (OSError, UnicodeDecodeError, jsonc.JSONDecodeError) as exc:
+                from app.utils.logger import logger
+                logger.warning("读取资源包预设失败: %s", exc)
+                presets = []
+        else:
+            presets = self.interface.get("preset", [])
+        self._presets = usable_presets({"preset": presets}, include_default=True)
+        used_labels = {default_label}
+        for preset in self._presets:
+            label = unique_config_name(preset.get("label") or preset["name"], used_labels)
+            used_labels.add(label)
+            self.preset_combo.addItem(label)
 
     def on_confirm(self):
         """确认添加配置"""
@@ -179,8 +194,10 @@ class AddConfigDialog(BaseAddDialog):
         preset_index = self.preset_combo.currentIndex()
         if preset_index > 0 and preset_index - 1 < len(self._presets):
             self._selected_preset_name = self._presets[preset_index - 1].get("name")
+            self._selected_preset_index = preset_index - 1
         else:
             self._selected_preset_name = None
+            self._selected_preset_index = None
 
         # 验证输入
         if not self.config_name:
@@ -303,6 +320,10 @@ class AddConfigDialog(BaseAddDialog):
         """获取选中的预设名称，如果未选择预设则返回 None"""
         return self._selected_preset_name
 
+    def get_selected_preset_index(self) -> int | None:
+        """Catalog row identity distinguishes presets sharing the same name."""
+        return self._selected_preset_index
+
 
 class AddTaskDialog(BaseAddDialog):
     def __init__(
@@ -310,100 +331,139 @@ class AddTaskDialog(BaseAddDialog):
         task_map: dict[str, dict[str, dict]],
         interface: dict | None = None,
         parent=None,
+        interface_path: Path | str | None = None,
     ):
         # 调用基类构造函数，设置标题
         super().__init__(self.tr("Add New Task"), parent)
 
-        # 任务名下拉框
-        self.task_layout = QVBoxLayout()
-        self.task_label = BodyLabel(self.tr("Task Name:"), self)
-        self.task_combo = ComboBox(self)
-
-        # 加载可用的任务名
-        self.task_names = list(task_map.keys())
         self.task_map = task_map
         self.interface = interface or {}
-        self.load_task_names(self.task_names)
-
-        self.task_layout.addWidget(self.task_label)
-        self.task_layout.addWidget(self.task_combo)
-
-        # 将布局添加到对话框
-        self.viewLayout.addLayout(self.task_layout)
-
-        # 存储数据的变量
+        path = Path(interface_path) if interface_path else Path.cwd()
+        self._interface_dir = path.parent if path.suffix.lower() in (".json", ".jsonc") else path
+        self._selected_tasks = []
+        self.items = []
+        self._task_buttons = {}
+        self._task_meta = {}
         self.task_name = ""
         self.task_type = "task"
+        self.widget.setMinimumWidth(620)
+        self.widget.setMinimumHeight(440)
+        hint = BodyLabel(self.tr(
+            "Click to add a task. Right-click to remove one. The same task can be added multiple times."
+        ), self)
+        hint.setWordWrap(True)
+        self.viewLayout.addWidget(hint)
+        self.task_scroll_area = ScrollArea(self)
+        self.task_scroll_area.setWidgetResizable(True)
+        self.task_scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.task_scroll_area.enableTransparentBackground()
+        content = QWidget(self.task_scroll_area)
+        layout = QVBoxLayout(content)
+        for group, definitions in grouped_task_catalog(self.interface, task_map):
+            card = SimpleCardWidget(content)
+            card_layout = QVBoxLayout(card)
+            label = self.tr("Default Group") if group["name"] == DEFAULT_GROUP else group.get("label") or group["name"]
+            title = BodyLabel(str(label), card)
+            title.setToolTip(str(group.get("description") or ""))
+            card_layout.addWidget(title)
+            body = QWidget(card)
+            flow = FlowLayout(body)
+            flow.setHorizontalSpacing(8)
+            flow.setVerticalSpacing(8)
+            for definition in definitions:
+                name = definition["name"]
+                self._task_meta[name] = definition
+                button = TogglePushButton(str(definition.get("label") or name), body)
+                button.setProperty("taskName", name)
+                button.setProperty("taskLabel", str(definition.get("label") or name))
+                button.setToolTip(str(definition.get("description") or ""))
+                icon = definition.get("icon")
+                if isinstance(icon, str) and icon:
+                    icon_path = Path(icon)
+                    if not icon_path.is_absolute():
+                        icon_path = self._interface_dir / icon_path
+                    if icon_path.is_file():
+                        button.setIcon(QIcon(str(icon_path)))
+                button.clicked.connect(lambda _checked, key=name: self._add_task_selection(key))
+                button.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+                button.installEventFilter(self)
+                self._task_buttons.setdefault(name, []).append(button)
+                flow.addWidget(button)
+            card_layout.addWidget(body)
+            layout.addWidget(card)
+        layout.addStretch(1)
+        self.task_scroll_area.setWidget(content)
+        self.viewLayout.addWidget(self.task_scroll_area)
+        self.selection_label = BodyLabel("", self)
+        self.viewLayout.addWidget(self.selection_label)
+        self._update_selection_label()
 
-    def load_task_names(self, task_names):
-        """加载可用的任务名到下拉框（显示label，存储name）
+    def eventFilter(self, watched, event):
+        if isinstance(watched, TogglePushButton) and event.type() in (
+            QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseButtonRelease
+        ) and event.button() == Qt.MouseButton.RightButton:
+            if event.type() != QEvent.Type.MouseButtonRelease:
+                self._remove_task_selection(str(watched.property("taskName")))
+            return True
+        return super().eventFilter(watched, event)
 
-        注意：保留 $ 前缀，它用于国际化标记
-        """
-        if task_names:
-            # 清空下拉框
-            self.task_combo.clear()
+    def _add_task_selection(self, name):
+        if name in self.task_map:
+            self._selected_tasks.append(name)
+            self._update_task_button_display(name)
 
-            # 构建显示文本（label）到任务名（name）的映射
-            self.display_to_name = {}
-            display_labels = []
+    def _remove_task_selection(self, name):
+        for index in range(len(self._selected_tasks) - 1, -1, -1):
+            if self._selected_tasks[index] == name:
+                del self._selected_tasks[index]
+                break
+        self._update_task_button_display(name)
 
-            for task_name in task_names:
-                # 在 interface 中查找对应的 label
-                display_label = task_name  # 默认使用 name
-                if self.interface:
-                    for task in self.interface.get("task", []):
-                        if task["name"] == task_name:
-                            display_label = task.get(
-                                "label", task.get("name", task_name)
-                            )
-                            break
+    def _update_task_button_display(self, name):
+        count = self._selected_tasks.count(name)
+        for button in self._task_buttons.get(name, []):
+            button.blockSignals(True)
+            button.setChecked(count > 0)
+            label = str(button.property("taskLabel"))
+            button.setText(f"{label} ×{count}" if count else label)
+            button.blockSignals(False)
+        self._update_selection_label()
 
-                display_labels.append(display_label)
-                self.display_to_name[display_label] = task_name
+    def _update_selection_label(self):
+        self.selection_label.setText(self.tr("Selected: {} task(s)").format(len(self._selected_tasks)))
 
-            self.task_combo.addItems(display_labels)
+    def _selected_task_names(self):
+        return list(self._selected_tasks)
+
+    def _create_task_item(self, name):
+        definition = self._task_meta.get(name, {})
+        special = bool(definition.get("spt", False))
+        return TaskItem(
+            name=name, item_id=TaskItem.generate_id(special),
+            is_checked=False if special else bool(definition.get("default_check", True)),
+            task_option=deepcopy(self.task_map[name]), is_special=special,
+        )
 
     def on_confirm(self):
         """确认添加任务"""
-        # 获取选中的显示文本
-        selected_label = self.task_combo.currentText().strip()
-
-        # 通过映射获取真实的任务名称（name）
-        self.task_name = self.display_to_name.get(selected_label, selected_label)
-
-        # 验证输入
-        if not self.task_name:
-            self.show_error(self.tr("Task name cannot be empty"))
+        names = self._selected_task_names()
+        if not names:
+            self.show_error(self.tr("Please select at least one task"))
             return
-
-        # 检查任务是否为特殊任务
-        is_special = False
-        if self.interface:
-            for task in self.interface.get("task", []):
-                if task["name"] == self.task_name:
-                    is_special = task.get("spt", False)
-                    break
-
-        # 创建 TaskItem 对象，匹配 core.TaskItem 数据结构
-        task_option = (
-            self.task_map.get(self.task_name, {})
-            if isinstance(self.task_map, dict)
-            else {}
-        )
-        self.item = TaskItem(
-            name=self.task_name,
-            item_id=TaskItem.generate_id(is_special=is_special),
-            is_checked=not is_special,  # 特殊任务默认不选中
-            task_option=task_option,
-            is_special=is_special,
-        )
-
-        # 接受对话框
+        self.task_name = names[0]
+        self.items = [self._create_task_item(name) for name in names]
+        self.item = self.items[0]
         self.accept()
 
     def get_task_item(self):
         """获取创建的任务项对象"""
         return self.item
+
+    def get_task_items(self):
+        return list(self.items)
+
+    def on_cancel(self):
+        self.items = []
+        super().on_cancel()
 
 

@@ -1,10 +1,11 @@
 from copy import deepcopy
+from collections import defaultdict, deque
 from typing import Any, Dict, List, Optional
 
 from app.utils.logger import logger
 from app.core.service.Config_Service import ConfigService
 from app.core.Item import TaskItem, CoreSignalBus
-from app.common.constants import _RESOURCE_, _CONTROLLER_
+from app.common.constants import _RESOURCE_, _CONTROLLER_, POST_ACTION
 from app.core.utils.option_secret import encrypt_option_tree, strip_password_fields_from_preset
 from app.core.utils.option_checkbox import clamp_checkbox_selection
 from app.core.utils.hotkey_keycode import resolve_controller_type
@@ -113,45 +114,78 @@ class TaskService:
 
         return True
 
-    def init_new_config(self):
-        """初始化新配置的任务"""
+    def _interface_tasks_by_name(self) -> Dict[str, Dict[str, Any]]:
+        return {
+            task["name"]: task for task in self.interface.get("task", [])
+            if isinstance(task, dict) and isinstance(task.get("name"), str) and task["name"]
+        }
+
+    def _new_interface_task(self, definition, enabled=None) -> TaskItem:
+        special = bool(definition.get("spt", False))
+        return TaskItem(
+            name=definition["name"], item_id=TaskItem.generate_id(special),
+            is_checked=bool(definition.get("default_check", False) if enabled is None else enabled),
+            task_option=self.gen_single_task_default_option(definition),
+            is_special=special,
+        )
+
+    def _save_task_list(self, config) -> bool:
+        """Persist one complete list and publish only the successful result."""
+        for task in config.tasks:
+            task.task_option = encrypt_option_tree(task.task_option, self.interface.get("option", {}))
+        if not self.config_service.update_config(config.item_id, config):
+            return False
+        self.current_tasks = config.tasks
+        self.know_task = list(config.know_task)
+        self.refresh_hidden_flags()
+        self.signal_bus.tasks_loaded.emit(self.current_tasks)
+        return True
+
+    @staticmethod
+    def _insert_before_post_action(existing, incoming):
+        index = next((i for i, task in enumerate(existing) if task.item_id == POST_ACTION), len(existing))
+        return existing[:index] + incoming + existing[index:]
+
+    def init_new_config(self) -> bool:
+        """Initialize the full interface list in one save, retaining MAH base tasks."""
+        return self._initialize_task_list(None)
+
+    def init_config_from_preset(self, preset: Dict[str, Any]) -> bool:
+        """Initialize only ordered preset rows, including repeated task names."""
+        if not isinstance(preset, dict) or not isinstance(preset.get("task"), list):
+            return False
+        return self._initialize_task_list(preset["task"])
+
+    def _initialize_task_list(self, preset_rows) -> bool:
         if not self.interface:
             raise ValueError("Interface not loaded")
-        # Regenerate default options
-        self.default_option = self.gen_default_option()
-
-        # 重置任务列表，仅保留基础任务，防止重复追加
         config_id = self.config_service.current_config_id
-        if not config_id:
-            return
-        config = self.config_service.get_config(config_id)
+        config = self.config_service.get_config(config_id) if config_id else None
         if not config:
-            return
-        base_tasks = [t for t in config.tasks if t.is_base_task()]
-        config.tasks = base_tasks
-        self.config_service.update_config(config_id, config)
-        self.current_tasks = base_tasks
-
-        # Reset know_task and add all tasks from interface
-        self.know_task = []
-        self._check_know_task()
+            return False
+        config = deepcopy(config)
+        definitions = self._interface_tasks_by_name()
+        self.default_option = self.gen_default_option()
+        incoming = []
+        rows = preset_rows if preset_rows is not None else [{"name": name} for name in definitions]
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("name"), str) or row["name"] not in definitions:
+                continue
+            task = self._new_interface_task(
+                definitions[row["name"]], row.get("enabled", True) if preset_rows is not None else None
+            )
+            if isinstance(row.get("option"), dict):
+                self._apply_preset_option(task, row["option"], self.interface.get("option", {}))
+            incoming.append(task)
+        config.tasks = self._insert_before_post_action(
+            [task for task in config.tasks if task.is_base_task()], incoming
+        )
+        # Existing omitted tasks stay omitted; future new interface names still appear.
+        config.know_task = list(definitions)
+        return self._save_task_list(config)
 
     def apply_preset(self, preset: Dict[str, Any]) -> bool:
-        """在 init_new_config 之后应用预设配置。
-
-        预设会修改已添加任务的勾选状态和选项值，但不会从 know_task 中移除任务。
-        所有 interface 中的任务仍然保留在 know_task 中。
-
-        Args:
-            preset: 预设配置字典，包含 name, task 等字段。
-                preset["task"] 是一个列表，每个元素包含:
-                - name: 对应 interface task 的 name
-                - enabled: 可选，是否勾选（默认 True）
-                - option: 可选，该任务各配置项的预设值
-
-        Returns:
-            是否成功应用预设
-        """
+        """Consume same-name preset rows in order and append remaining valid rows."""
         if not preset or not isinstance(preset, dict):
             return False
 
@@ -166,43 +200,37 @@ class TaskService:
         if not config:
             return False
 
-        # 构建预设任务名 -> 预设任务配置 的映射
-        preset_task_map: Dict[str, Dict[str, Any]] = {}
-        for pt in preset_tasks:
-            if isinstance(pt, dict) and isinstance(pt.get("name"), str):
-                preset_task_map[pt["name"]] = pt
-
+        config = deepcopy(config)
+        queues = defaultdict(deque)
+        for index, row in enumerate(preset_tasks):
+            if isinstance(row, dict) and isinstance(row.get("name"), str) and row["name"]:
+                queues[row["name"]].append((index, row))
         interface_options = self.interface.get("option", {}) if self.interface else {}
-
-        # 遍历当前配置的所有任务，应用预设
-        changed_tasks: List[TaskItem] = []
+        consumed = set()
         for task in config.tasks:
             if task.is_base_task():
                 continue
+            if queues[task.name]:
+                index, row = queues[task.name].popleft()
+                consumed.add(index)
+                task.is_checked = bool(row.get("enabled", True))
+                if isinstance(row.get("option"), dict):
+                    self._apply_preset_option(task, row["option"], interface_options)
+            elif not task.is_special:
+                task.is_checked = False
 
-            if task.name in preset_task_map:
-                pt = preset_task_map[task.name]
-                # 应用勾选状态
-                task.is_checked = pt.get("enabled", True)
-                # 应用选项值
-                preset_option = pt.get("option")
-                if isinstance(preset_option, dict) and isinstance(task.task_option, dict):
-                    self._apply_preset_option(task, preset_option, interface_options)
-                changed_tasks.append(task)
-            else:
-                # 特殊任务（spt: true）无论是否在预设中都保持原状态，不取消勾选
-                if task.is_special:
-                    continue
-                # 不在预设中的普通任务，默认不勾选
-                if task.is_checked:
-                    task.is_checked = False
-                    changed_tasks.append(task)
-
-        # 批量更新
-        if changed_tasks:
-            self.update_tasks(changed_tasks)
-
-        return True
+        definitions = self._interface_tasks_by_name()
+        incoming = []
+        for index, row in enumerate(preset_tasks):
+            if (index in consumed or not isinstance(row, dict)
+                    or not isinstance(row.get("name"), str) or row["name"] not in definitions):
+                continue
+            task = self._new_interface_task(definitions[row["name"]], row.get("enabled", True))
+            if isinstance(row.get("option"), dict):
+                self._apply_preset_option(task, row["option"], interface_options)
+            incoming.append(task)
+        config.tasks = self._insert_before_post_action(config.tasks, incoming)
+        return self._save_task_list(config)
 
     def _apply_preset_option(
         self,
@@ -555,6 +583,42 @@ class TaskService:
                 self.update_task(new_task)
                 return True
         return False
+
+    def insert_tasks(self, tasks: List[TaskItem], idx: int = -2) -> List[TaskItem]:
+        """Insert an ordered batch once; return the persisted rows on success."""
+        config_id = self.config_service.current_config_id
+        config = self.config_service.get_config(config_id) if config_id else None
+        if not config or not tasks:
+            return []
+        existing_ids = {task.item_id for task in config.tasks}
+        incoming_ids = [task.item_id for task in tasks if isinstance(task, TaskItem)]
+        if (len(incoming_ids) != len(tasks) or len(set(incoming_ids)) != len(tasks)
+                or existing_ids.intersection(incoming_ids) or any(task.is_base_task() for task in tasks)):
+            return []
+        config = deepcopy(config)
+        incoming = deepcopy(tasks)
+        post_index = next((i for i, task in enumerate(config.tasks) if task.item_id == POST_ACTION), len(config.tasks))
+        first_regular = max((i + 1 for i, task in enumerate(config.tasks)
+                             if task.item_id in (_CONTROLLER_, _RESOURCE_)), default=0)
+        insert_at = post_index if idx < 0 else min(max(idx, first_regular), post_index)
+        config.tasks[insert_at:insert_at] = incoming
+        return incoming if self._save_task_list(config) else []
+
+    def delete_tasks(self, task_ids: List[str]) -> List[str]:
+        """Delete existing non-base rows in one save and return their actual IDs."""
+        config_id = self.config_service.current_config_id
+        config = self.config_service.get_config(config_id) if config_id else None
+        if not config or not task_ids:
+            return []
+        requested = set(task_ids)
+        removed = [task.item_id for task in config.tasks
+                   if task.item_id in requested and not task.is_base_task()]
+        if not removed:
+            return []
+        config = deepcopy(config)
+        removed_set = set(removed)
+        config.tasks = [task for task in config.tasks if task.item_id not in removed_set]
+        return removed if self._save_task_list(config) else []
 
     def gen_single_task_default_option(self, task: dict) -> dict[str, dict]:
         """生成单个任务的默认选项"""
