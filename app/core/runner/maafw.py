@@ -92,6 +92,7 @@ class MaaFWError(Enum):
     AGENT_CONFIG_INVALID = 6
     AGENT_CHILD_EXEC_MISSING = 7
     AGENT_START_FAILED = 8
+    AGENT_CONNECTION_TIMEOUT = 9
 
 
 from maa.controller import ControllerEventSink, Controller, NotificationType
@@ -250,6 +251,7 @@ class MaaFW(QObject):
 
     # 超时后仍未停止的 agent 进程最长等待时间
     AGENT_TERMINATE_TIMEOUT_SECONDS: float = 5.0
+    DEFAULT_AGENT_CONNECT_TIMEOUT_SECONDS: int = 30
     TASKER_IDLE_TIMEOUT_SECONDS: float = 30.0
     TASKER_IDLE_POLL_INTERVAL_SECONDS: float = 0.05
 
@@ -283,6 +285,8 @@ class MaaFW(QObject):
         self.agent_output_thread = None
 
         self.agent_data_raw = None
+        self.agent_connection_timeout_seconds: int | None = None
+        self._last_agent_connect_timeout_seconds: int | None = None
         # 控制是否需要向 UI 报告自定义对象注册情况
         self.need_register_report: bool = False
         # 记录最近一次自定义对象加载的成功/失败情况
@@ -708,36 +712,55 @@ class MaaFW(QObject):
         self.tasker.bind(self.resource, self.controller)
         return self.tasker
 
-    def _init_agent(self, agent_data_raw: dict) -> bool:
+    @staticmethod
+    def _coerce_timeout_seconds(value) -> int | None:
+        if value is None:
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def _resolve_agent_connect_timeout_ms(self, agent_data: dict) -> int | None:
+        """Controller seconds override agent seconds; negative means unlimited."""
+        for value in (self.agent_connection_timeout_seconds, agent_data.get("timeout")):
+            seconds = self._coerce_timeout_seconds(value)
+            if seconds is None or seconds == 0:
+                continue
+            if seconds < 0:
+                return None
+            return seconds * 1000
+        return self.DEFAULT_AGENT_CONNECT_TIMEOUT_SECONDS * 1000
+
+    def _init_agent(self, agent_data_raw: dict | list) -> bool:
         if not (self.resource and self.controller):
             raise RuntimeError("agent 初始化前必须存在 resource/controller")
         if not self.tasker:
             self.tasker = self._init_tasker()
-        if self.agent:
-            return True
+        if self.agent is not None:
+            return bool(self.agent.connected)
 
         self.agent = AgentClient()
         self.agent.register_sink(self.resource, self.controller, self.tasker)
         self.agent.bind(self.resource)
 
-        if not agent_data_raw:
+        if isinstance(agent_data_raw, list):
+            if agent_data_raw:
+                agent_data = agent_data_raw[0]
+            else:
+                logger.warning("agent 配置为空列表")
+                self._send_custom_info(MaaFWError.AGENT_CONFIG_EMPTY_LIST)
+                return False
+        else:
+            agent_data = agent_data_raw
+        if agent_data is None or agent_data == {}:
             logger.warning("未找到agent配置")
             self._send_custom_info(MaaFWError.AGENT_CONFIG_MISSING)
             return False
-
-        if isinstance(agent_data_raw, list):
-            if agent_data_raw:
-                agent_data: dict = agent_data_raw[0]
-            else:
-                agent_data = {}
-                logger.warning("agent 配置为一个空列表，使用空字典作为默认值")
-                self._send_custom_info(MaaFWError.AGENT_CONFIG_EMPTY_LIST)
-        elif isinstance(agent_data_raw, dict):
-            agent_data = agent_data_raw
-        else:
-            agent_data = {}
-            logger.warning("agent 配置既不是字典也不是列表，使用空字典作为默认值")
+        if not isinstance(agent_data, dict):
+            logger.warning("agent 配置不是字典或首项字典列表")
             self._send_custom_info(MaaFWError.AGENT_CONFIG_INVALID)
+            return False
 
         child_exec = agent_data.get("child_exec", "")
         if not child_exec:
@@ -839,11 +862,28 @@ class MaaFW(QObject):
             logger.error(f"启动agent失败: {e}")
             self._send_custom_info(MaaFWError.AGENT_START_FAILED)
             return False
-        if self.agent_data_raw and self.agent_data_raw.get("timeout"):
-            timeout = self.agent_data_raw.get("timeout")
-            self.agent.set_timeout(timeout)
+        timeout_ms = self._resolve_agent_connect_timeout_ms(agent_data)
+        self._last_agent_connect_timeout_seconds = (
+            timeout_ms // 1000 if timeout_ms is not None else None
+        )
+        if timeout_ms is None:
+            logger.debug("agent 连接超时: 无限等待")
+        elif not self.agent.set_timeout(timeout_ms):
+            logger.warning("设置 agent 连接超时失败 (%sms)", timeout_ms)
+        else:
+            logger.debug("agent 连接超时: %sms", timeout_ms)
         if not self.agent.connect():
-            self._send_custom_info(MaaFWError.AGENT_CONNECTION_FAILED)
+            try:
+                self.agent.disconnect()
+            except Exception as exc:
+                logger.debug("agent 连接失败后断开异常: %s", exc)
+            # Keep all owned references for the R1 teardown, including a failed disconnect.
+            if timeout_ms is not None:
+                logger.error("agent 连接超时 (%ss)", self._last_agent_connect_timeout_seconds)
+                self._send_custom_info(MaaFWError.AGENT_CONNECTION_TIMEOUT)
+            else:
+                logger.error("agent 连接失败")
+                self._send_custom_info(MaaFWError.AGENT_CONNECTION_FAILED)
             return False
         return True
 
@@ -963,6 +1003,8 @@ class MaaFW(QObject):
                     self.controller = None
                     self.resource = None
                 self.agent_data_raw = None
+                self.agent_connection_timeout_seconds = None
+                self._last_agent_connect_timeout_seconds = None
         except BaseException as exc:
             cleanup_future.set_exception(exc)
             raise

@@ -3709,6 +3709,30 @@ Below is the detailed stack trace. You can copy it and report to the developer:<
         <translation>MAA Agent服务连接失败</translation>
     </message>
     <message>
+        <source>Agent connection timed out ({}s)</source>
+        <translation>MAA Agent 服务连接超时（{} 秒）</translation>
+    </message>
+    <message>
+        <source>Agent configuration is missing</source>
+        <translation>缺少 Agent 配置</translation>
+    </message>
+    <message>
+        <source>Agent configuration list is empty</source>
+        <translation>Agent 配置列表为空</translation>
+    </message>
+    <message>
+        <source>Agent configuration is invalid</source>
+        <translation>Agent 配置无效</translation>
+    </message>
+    <message>
+        <source>Agent child_exec is missing</source>
+        <translation>Agent 缺少 child_exec 配置</translation>
+    </message>
+    <message>
+        <source>Failed to start agent process</source>
+        <translation>Agent 进程启动失败</translation>
+    </message>
+    <message>
         <location filename="../core/runner/task_flow.py" line="204"/>
         <source>Tasker not initialized</source>
         <translation>任务初始化失败</translation>

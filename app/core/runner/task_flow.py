@@ -210,6 +210,21 @@ class TaskFlowRunner(QObject):
                     msg = self.tr("Resource or controller not initialized")
                 case MaaFWError.AGENT_CONNECTION_FAILED:
                     msg = self.tr("Agent connection failed")
+                case MaaFWError.AGENT_CONNECTION_TIMEOUT:
+                    seconds = self.maafw._last_agent_connect_timeout_seconds
+                    if seconds is None:
+                        seconds = MaaFW.DEFAULT_AGENT_CONNECT_TIMEOUT_SECONDS
+                    msg = self.tr("Agent connection timed out ({}s)").format(seconds)
+                case MaaFWError.AGENT_CONFIG_MISSING:
+                    msg = self.tr("Agent configuration is missing")
+                case MaaFWError.AGENT_CONFIG_EMPTY_LIST:
+                    msg = self.tr("Agent configuration list is empty")
+                case MaaFWError.AGENT_CONFIG_INVALID:
+                    msg = self.tr("Agent configuration is invalid")
+                case MaaFWError.AGENT_CHILD_EXEC_MISSING:
+                    msg = self.tr("Agent child_exec is missing")
+                case MaaFWError.AGENT_START_FAILED:
+                    msg = self.tr("Failed to start agent process")
                 case MaaFWError.TASKER_NOT_INITIALIZED:
                     msg = self.tr("Tasker not initialized")
                 case _:
@@ -370,7 +385,7 @@ class TaskFlowRunner(QObject):
                 controller_cfg.task_option,
                 resource_cfg.task_option,
             )
-            if not self._apply_agent_and_custom_components():
+            if not self._apply_agent_and_custom_components(controller_cfg.task_option):
                 await self.stop_task()
                 return
             # 资源加载完成后连接控制器
@@ -874,10 +889,13 @@ class TaskFlowRunner(QObject):
         if controller_override:
             _deep_merge_dict(self._default_pipeline_override, controller_override)
 
-    def _apply_agent_and_custom_components(self) -> bool:
+    def _apply_agent_and_custom_components(self, controller_option: dict | None = None) -> bool:
         """按当前 interface 应用 agent 配置并加载 custom 组件。"""
         agent_config = self.task_service.interface.get("agent", None)
         self.maafw.agent_data_raw = agent_config if agent_config else None
+        self.maafw.agent_connection_timeout_seconds = MaaFW._coerce_timeout_seconds(
+            controller_option.get("agent_timeout") if isinstance(controller_option, dict) else None
+        )
         if agent_config:
             signalBus.log_output.emit("INFO", self.tr("Agent Service Start"))
 
@@ -1007,7 +1025,7 @@ class TaskFlowRunner(QObject):
                 controller_cfg.task_option,
                 resource_cfg.task_option,
             )
-            if not self._apply_agent_and_custom_components():
+            if not self._apply_agent_and_custom_components(controller_cfg.task_option):
                 return False
 
             signalBus.log_output.emit("INFO", self.tr("Starting to connect device..."))
@@ -1429,17 +1447,8 @@ class TaskFlowRunner(QObject):
             entry, pipeline_override, cfg.get(cfg.save_screenshot)
         ):
             logger.error(f"任务 '{task.name}' 执行失败")
-            # 发送任务失败通知
-            if not self._manual_stop:
-                image_bytes = await self._get_notice_screenshot_bytes()
-                send_notice(
-                    NoticeTiming.WHEN_TASK_FAILED,
-                    self.tr("Task Failed"),
-                    self.tr("Task '{}' execution failed.").format(task.name),
-                    image_bytes=image_bytes,
-                )
             self._stop_task_timeout()
-            return
+            return False
         self._stop_task_timeout()
         # 仅在任务未被 abort 且正常完成时记录速通耗时
         if self._current_task_ok:

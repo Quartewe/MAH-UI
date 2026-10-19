@@ -913,4 +913,31 @@ Please check for updates first, or visit the GitHub releases page.</source>
         <translation>HTML</translation>
     </message>
 </context>
+<context>
+    <name>TaskFlowRunner</name>
+    <message>
+        <source>Agent connection timed out ({}s)</source>
+        <translation>MAA Agent 接続がタイムアウトしました（{} 秒）</translation>
+    </message>
+    <message>
+        <source>Agent configuration is missing</source>
+        <translation>Agent 設定がありません</translation>
+    </message>
+    <message>
+        <source>Agent configuration list is empty</source>
+        <translation>Agent 設定リストが空です</translation>
+    </message>
+    <message>
+        <source>Agent configuration is invalid</source>
+        <translation>Agent 設定が無効です</translation>
+    </message>
+    <message>
+        <source>Agent child_exec is missing</source>
+        <translation>Agent の child_exec 設定がありません</translation>
+    </message>
+    <message>
+        <source>Failed to start agent process</source>
+        <translation>Agent プロセスの起動に失敗しました</translation>
+    </message>
+</context>
 </TS>

@@ -549,6 +549,10 @@ class ControllerSettingWidget(QWidget):
             interface.get("controller", [])
         )
         agent_interface_config = interface.get("agent", {})
+        if isinstance(agent_interface_config, list):
+            agent_interface_config = agent_interface_config[0] if agent_interface_config else {}
+        if not isinstance(agent_interface_config, dict):
+            agent_interface_config = {}
         interface_custom = interface.get("custom")
         self.interface_custom_default = (
             interface_custom if isinstance(interface_custom, str) else ""
