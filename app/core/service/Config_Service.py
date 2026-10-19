@@ -8,6 +8,15 @@ from app.common.constants import _RESOURCE_, _CONTROLLER_, POST_ACTION, PRE_CONF
 from app.core.Item import ConfigItem, TaskItem, CoreSignalBus
 
 
+class ConfigLoadError(RuntimeError):
+    """A persisted configuration could not be read or decoded."""
+
+    def __init__(self, path: Path, cause: Exception) -> None:
+        self.path = path
+        self.cause = cause
+        super().__init__(f"无法读取配置文件 {path}: {cause}")
+
+
 class JsonConfigRepository:
     """JSON配置存储库实现"""
 
@@ -56,13 +65,17 @@ class JsonConfigRepository:
             }
             self.save_main_config(default_main_config)
 
-    def load_main_config(self) -> Dict[str, Any]:
-        """加载主配置"""
+    @staticmethod
+    def _load_json(path: Path) -> Dict[str, Any]:
         try:
-            with open(self.main_config_path, "r", encoding="utf-8") as f:
-                return jsonc.load(f)
-        except Exception as e:
-            raise
+            with path.open("r", encoding="utf-8") as handle:
+                return jsonc.load(handle)
+        except (OSError, UnicodeDecodeError, jsonc.JSONDecodeError) as exc:
+            raise ConfigLoadError(path, exc) from exc
+
+    def load_main_config(self) -> Dict[str, Any]:
+        """加载主配置。"""
+        return self._load_json(self.main_config_path)
 
     def save_main_config(self, config_data: Dict[str, Any]) -> bool:
         """保存主配置"""
@@ -74,15 +87,8 @@ class JsonConfigRepository:
             raise
 
     def load_config(self, config_id: str) -> Dict[str, Any]:
-        """加载子配置"""
-        config_file = self.configs_dir / f"{config_id}.json"
-        if not config_file.exists():
-            raise FileNotFoundError(f"配置文件 {config_file} 不存在")
-        try:
-            with open(config_file, "r", encoding="utf-8") as f:
-                return jsonc.load(f)
-        except Exception as e:
-            raise
+        """加载子配置。"""
+        return self._load_json(self.configs_dir / f"{config_id}.json")
 
     def save_config(self, config_id: str, config_data: Dict[str, Any]) -> bool:
         """保存子配置"""
@@ -148,13 +154,9 @@ class ConfigService:
         self._config_changed_callback = callback
 
     def load_main_config(self) -> bool:
-        """加载主配置"""
-        try:
-            self._main_config = self.repo.load_main_config()
-            return True
-        except Exception as e:
-            print(f"加载主配置失败: {e}")
-            return False
+        """加载主配置。"""
+        self._main_config = self.repo.load_main_config()
+        return True
 
     def save_main_config(self) -> bool:
         """保存主配置"""

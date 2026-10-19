@@ -13,7 +13,7 @@ from app.core.Item import (
     ConfigItem,
     TaskItem,
 )
-from app.core.service.Config_Service import ConfigService, JsonConfigRepository
+from app.core.service.Config_Service import ConfigLoadError, ConfigService, JsonConfigRepository
 from app.core.service.Schedule_Service import ScheduleService
 from app.core.service.Task_Service import TaskService
 from app.core.service.Option_Service import OptionService
@@ -67,9 +67,9 @@ class ServiceCoordinator:
             self.task_service = TaskService(
                 self.config_service, self.signal_bus, self._interface
             )
-        except (IndexError, ValueError, jsonc.JSONDecodeError, FileNotFoundError, Exception) as e:
-            # 配置加载错误，尝试重置配置
-            logger.error(f"配置加载失败: {e}")
+        except ConfigLoadError as e:
+            # 仅持久化配置无法读取时重置；业务及编程错误直接抛出。
+            logger.error("配置加载失败: %s", e)
             if self._handle_config_load_error(main_config_path, configs_dir, e):
                 # 重置成功后重新初始化
                 try:
@@ -77,8 +77,8 @@ class ServiceCoordinator:
                     self.task_service = TaskService(
                         self.config_service, self.signal_bus, self._interface
                     )
-                except Exception as retry_error:
-                    logger.error(f"重置配置后重新初始化失败: {retry_error}")
+                except Exception:
+                    logger.exception("重置配置后重新初始化失败")
                     raise
             else:
                 # 重置失败，抛出原始错误
