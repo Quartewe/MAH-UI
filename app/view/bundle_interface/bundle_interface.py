@@ -436,6 +436,7 @@ class BundleInterface(UI_BundleInterface, QWidget):
         self._current_bundle_name: Optional[str] = None  # 当前正在更新的bundle名称
         self._update_queue: list[str] = []  # 更新队列
         self._is_updating_all = False
+        self._bulk_update_errors: list[str] = []
         self._selected_bundle_name: Optional[str] = None  # 当前选中的 bundle 名称
 
         # 设置标题
@@ -925,6 +926,9 @@ class BundleInterface(UI_BundleInterface, QWidget):
 
     def _on_update_check_result(self, bundle_name: str, result: dict):
         """处理单个bundle的更新检查结果"""
+        if result.get("error"):
+            logger.warning("Bundle '%s' 更新检查失败: %s", bundle_name, result["error"])
+            return
         try:
             latest_version = result.get("latest_update_version", "")
             if latest_version:
@@ -1003,6 +1007,7 @@ class BundleInterface(UI_BundleInterface, QWidget):
             # 将需要更新的bundle加入队列
             self._update_queue = bundles_to_update
             self._is_updating_all = True
+            self._bulk_update_errors = []
             self._start_next_update()
 
         except Exception as e:
@@ -1062,6 +1067,7 @@ class BundleInterface(UI_BundleInterface, QWidget):
             # 将需要更新的bundle加入队列
             self._update_queue = bundles_to_update
             self._is_updating_all = True
+            self._bulk_update_errors = []
             self._start_next_update()
 
         except Exception as e:
@@ -1088,6 +1094,7 @@ class BundleInterface(UI_BundleInterface, QWidget):
         logger.info(f"开始更新单个bundle: {bundle_name}")
         self._update_queue = [bundle_name]
         self._is_updating_all = False
+        self._bulk_update_errors = []
         self._start_next_update()
 
     def _start_next_update(self):
@@ -1098,11 +1105,13 @@ class BundleInterface(UI_BundleInterface, QWidget):
             self._is_updating_all = False
             self._current_updater = None
 
-            if not is_auto_update_all:
-                # 如果不是自动更新所有模式，显示通知
-                signalBus.info_bar_requested.emit(
-                    "success", self.tr("All updates completed")
-                )
+            errors = list(dict.fromkeys(self._bulk_update_errors))
+            if is_auto_update_all and errors:
+                message = errors[0] if len(errors) == 1 else self.tr(
+                    "{count} bundle update(s) failed"
+                ).format(count=len(self._bulk_update_errors))
+                signalBus.info_bar_requested.emit("error", message)
+            self._bulk_update_errors = []
             logger.info("所有更新任务完成")
 
             # 使用 QTimer 延迟刷新，避免阻塞 UI 线程，同时等待文件系统同步
@@ -1127,12 +1136,20 @@ class BundleInterface(UI_BundleInterface, QWidget):
         bundle_name = self._update_queue.pop(0)
         bundle_data = self._bundle_data.get(bundle_name)
         if not bundle_data:
+            error = self.tr("Bundle configuration not found: {}").format(bundle_name)
+            self._bulk_update_errors.append(error)
+            if not self._is_updating_all:
+                signalBus.info_bar_requested.emit("error", error)
             # 如果bundle数据不存在，继续下一个
             self._start_next_update()
             return
 
         interface_data = bundle_data.get("interface", {})
         if not interface_data:
+            error = self.tr("Bundle interface not found: {}").format(bundle_name)
+            self._bulk_update_errors.append(error)
+            if not self._is_updating_all:
+                signalBus.info_bar_requested.emit("error", error)
             # 如果interface数据不存在，继续下一个
             self._start_next_update()
             return
@@ -1145,6 +1162,7 @@ class BundleInterface(UI_BundleInterface, QWidget):
             info_bar_signal=signalBus.info_bar_requested,
             interface=interface_data,
             force_full_download=False,
+            suppress_info_bar=self._is_updating_all,
             update_target="resource",
         )
 
@@ -1183,9 +1201,12 @@ class BundleInterface(UI_BundleInterface, QWidget):
                     "success", self.tr(f"Bundle '{bundle_name}' updated successfully")
                 )
         elif status == 0:
-            # 用户取消
-            logger.warning(f"Bundle '{bundle_name}' 更新被取消")
-            if not is_auto_update_all:
+            error_msg = getattr(self._current_updater, "_last_check_error", None)
+            no_update = getattr(self._current_updater, "_check_no_update", False)
+            if error_msg:
+                self._bulk_update_errors.append(str(error_msg))
+                logger.error("Bundle '%s' 更新失败: %s", bundle_name, error_msg)
+            elif not is_auto_update_all and not no_update:
                 signalBus.info_bar_requested.emit(
                     "warning", self.tr(f"Update cancelled: {bundle_name}")
                 )
@@ -1199,6 +1220,10 @@ class BundleInterface(UI_BundleInterface, QWidget):
         else:
             # 其他错误
             logger.error(f"Bundle '{bundle_name}' 更新失败，状态码: {status}")
+            self._bulk_update_errors.append(
+                getattr(self._current_updater, "_last_check_error", None)
+                or self.tr("Update failed for bundle: {}").format(bundle_name)
+            )
             if not is_auto_update_all:
                 signalBus.info_bar_requested.emit(
                     "error", self.tr(f"Update failed for bundle: {bundle_name}")

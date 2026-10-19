@@ -565,6 +565,9 @@ class SettingInterface(QWidget):
         self.connect_notice_card_clicked()
         self._init_updater()
 
+        self._previous_update_failed = (
+            Path.cwd() / "update" / "update_error.json"
+        ).is_file()
         self._local_update_package = self._refresh_local_update_package(
             restart_required=True
         )
@@ -587,6 +590,26 @@ class SettingInterface(QWidget):
                 signalBus.check_auto_run_after_update_cancel.emit()
         self._init_update_checker()
         self._init_resource_update_checker()
+        QTimer.singleShot(0, self._read_and_clear_updater_error)
+
+    def _read_and_clear_updater_error(self) -> None:
+        """展示更新器留给主界面的失败原因，然后消费该记录。"""
+        error_path = Path.cwd() / "update" / "update_error.json"
+        if not error_path.is_file():
+            return
+        try:
+            data = json.loads(error_path.read_text(encoding="utf-8"))
+            message = str(data.get("error") or self.tr("Failed to update"))
+            logger.error("检测到更新器错误: %s", message)
+            signalBus.info_bar_requested.emit("error", message)
+        except Exception as exc:
+            logger.warning("读取更新器错误文件失败: %s", exc)
+            signalBus.info_bar_requested.emit("error", self.tr("Failed to update"))
+        finally:
+            try:
+                error_path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("清除更新器错误文件失败: %s", exc)
 
     def connect_notice_card_clicked(self):
         # 连接通知卡片的点击事件
@@ -2958,6 +2981,8 @@ class SettingInterface(QWidget):
 
     def _is_auto_update_enabled(self) -> bool:
         """读取配置判断是否开启自动更新。"""
+        if getattr(self, "_previous_update_failed", False):
+            return False
         try:
             return bool(cfg.get(cfg.auto_update))
         except Exception:
@@ -3124,6 +3149,9 @@ class SettingInterface(QWidget):
 
     def start_auto_update(self, update_target: str = "software") -> bool:
         """供主窗口调用的自动更新入口，支持按目标触发更新。"""
+        if getattr(self, "_previous_update_failed", False):
+            logger.info("上次更新失败，本次启动等待手动重试")
+            return False
         if not self._service_coordinator:
             logger.warning("service_coordinator 未初始化，跳过自动更新")
             return False
@@ -3186,6 +3214,9 @@ class SettingInterface(QWidget):
 
     def _on_update_check_result(self, result: dict):
         """预留的接口，用于接收后台检查结果"""
+        if result.get("error"):
+            signalBus.info_bar_requested.emit("warning", str(result["error"]))
+            return
         latest_version = result.get("latest_update_version") or cfg.get(
             cfg.latest_update_version
         )
@@ -3210,6 +3241,9 @@ class SettingInterface(QWidget):
 
     def _on_resource_update_check_result(self, result: dict):
         """接收资源更新检查结果并刷新头部资源版本显示。"""
+        if result.get("error"):
+            signalBus.info_bar_requested.emit("warning", str(result["error"]))
+            return
         latest_resource_version = result.get("latest_update_version") or cfg.get(
             cfg.latest_resource_update_version
         )

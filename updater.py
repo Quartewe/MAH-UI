@@ -282,6 +282,7 @@ def ensure_mfw_not_running():
         update_logger.error(f"[步骤1] {error_message}")
         update_logger.error(error_message)
         print(error_message)
+        write_failure_reason(error_message)
         sys.exit(error_message)
 
     return True
@@ -522,6 +523,22 @@ def cleanup_update_artifacts(update_file_path, metadata_path=None):
     )
 
 
+UPDATE_ERROR_FILENAME = "update_error.json"
+
+
+def write_failure_reason(reason: str) -> None:
+    """将更新失败原因交给下次启动的主界面。"""
+    try:
+        error_path = Path.cwd() / "update" / UPDATE_ERROR_FILENAME
+        error_path.parent.mkdir(parents=True, exist_ok=True)
+        error_path.write_text(
+            json.dumps({"error": str(reason), "timestamp": time.time()}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception as exc:
+        update_logger.error("写入更新错误原因失败: %s", exc)
+
+
 def ensure_update_directories():
     """
     确保 update/new_version 和 update/update_back 存在，并返回路径
@@ -688,6 +705,7 @@ def _restore_from_backup(backups):
                 shutil.copy2(backup, src)
         except Exception as exc:
             update_logger.error(f"恢复 {src} 失败: {exc}")
+            write_failure_reason(f"恢复 {src} 失败: {exc}")
 
 
 def _is_abs_under_any(abs_path: str, parents: set[str]) -> bool:
@@ -761,6 +779,7 @@ def _safe_backup_then_delete(
         return True, backups, backup_dir
     except Exception as exc:
         update_logger.error(f"安全删除失败: {exc}")
+        write_failure_reason(f"安全删除失败: {exc}")
         _restore_from_backup(backups)
         shutil.rmtree(backup_dir, ignore_errors=True)
         return False, [], None
@@ -916,7 +935,6 @@ def _handle_full_update_failure(
         _cleanup_root_except(FULL_UPDATE_EXCLUDES)
         _restore_from_backup(backups)
     _increment_attempts(metadata, metadata_path)
-    start_mfw_process()
 
 
 def perform_full_update(package_path: str, metadata_path: str, metadata: dict) -> bool:
@@ -998,8 +1016,9 @@ def _perform_resource_full_update(package_path: str, metadata: dict) -> bool:
                 project_path / "resource",
             )
         return True
-    except Exception:
+    except Exception as exc:
         update_logger.exception("资源重置失败")
+        write_failure_reason(f"资源重置失败: {exc}")
         return False
 
 
@@ -1401,6 +1420,7 @@ def _extract_zip_to_hotfix_dir(zip_path: str, extract_to: str) -> str | None:
         error_msg = f"解压文件失败 {zip_path} -> {extract_to}: {exc}"
         print(f"[解压] ✗ 严重错误: {error_msg}")
         update_logger.exception(f"[步骤3] {error_msg}")
+        write_failure_reason(error_msg)
         print(f"[解压] 等待5秒后继续...")
         for sec in range(5, 0, -1):
             print(f"  {sec}秒后继续...")
@@ -1826,7 +1846,7 @@ def apply_github_hotfix(package_path, metadata=None):
         update_logger.warning("[步骤2] 缺少更新元数据，无法执行热更新")
         return False
 
-    version = metadata.get("version", "")
+    version = metadata.get("version", "") if metadata else ""
     package_name = metadata.get("package_name", "unknown")
     update_logger.info(
         f"[步骤2] 元数据验证通过 - 版本: {version}, 包名: {package_name}"
@@ -1936,6 +1956,7 @@ def apply_github_hotfix(package_path, metadata=None):
     except Exception as e:
         update_logger.error(f"[步骤5] 热更新过程中出现错误: {e}")
         update_logger.exception("[GitHub热更新] 热更新失败，详细信息:")
+        write_failure_reason(f"热更新失败: {e}")
         update_logger.error("=" * 50)
         return False
 
@@ -2003,6 +2024,11 @@ def standard_update():
     标准更新模式
     """
     update_logger.info("标准更新模式开始")
+    error_path = Path.cwd() / "update" / UPDATE_ERROR_FILENAME
+    try:
+        error_path.unlink(missing_ok=True)
+    except OSError as exc:
+        update_logger.warning("清除上次更新错误失败: %s", exc)
     # 检查MFW是否在运行
     if not ensure_mfw_not_running():
         return
@@ -2059,7 +2085,9 @@ def standard_update():
             os.remove(package_path)
         if os.path.exists(metadata_path):
             os.remove(metadata_path)
-        sys.exit("更新尝试次数超过限制，已清理旧更新包")
+        write_failure_reason("更新尝试次数超过限制，已清理旧更新包")
+        start_mfw_process()
+        return
 
     source = metadata.get("source", "unknown") if metadata else "unknown"
     mode = metadata.get("mode", "full") if metadata else "full"
@@ -2118,10 +2146,14 @@ def standard_update():
             except Exception as exc:
                 update_logger.warning("清理 hotfix 目录失败: %s", exc)
     else:
-        update_logger.error("更新文件处理失败")
         error_message = "更新文件处理失败"
         update_logger.error(error_message)
-        sys.exit(error_message)
+        if not error_path.exists():
+            write_failure_reason(error_message)
+        # 与上游一致，移除失败包，让主界面可以重新下载。
+        cleanup_update_artifacts(package_path, metadata_path)
+        start_mfw_process()
+        return
 
     # 重启程序
     print("")
@@ -2156,6 +2188,8 @@ def recovery_mode():
         else:
             error_message = "恢复更新失败"
             update_logger.error(error_message)
+            write_failure_reason(error_message)
+            start_mfw_process()
             sys.exit(error_message)
     else:
         print("未找到恢复更新文件")
@@ -2254,7 +2288,7 @@ if __name__ == "__main__":
         error_message = f"更新程序发生未捕获的异常: {type(e).__name__}: {e}"
         update_logger.error(error_message)
         update_logger.exception("未捕获异常堆栈:")
+        write_failure_reason(error_message)
         print(f"\n{error_message}")
-
-        input("按回车键退出... / Press Enter to exit...")
+        start_mfw_process()
         sys.exit(1)
