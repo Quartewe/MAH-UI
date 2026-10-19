@@ -160,6 +160,7 @@ class TaskFlowRunner(QObject):
 
         # 连接前置检查失败原因（用于在上层发送更明确的通知文案）
         self._connect_error_reason: str | None = None
+        self._es_handle: int | None = None
 
     def _is_admin_runtime(self) -> bool:
         """运行时检测是否具备管理员权限（优先用 cfg 标记，失败则在 Windows 上兜底检测）。"""
@@ -266,6 +267,28 @@ class TaskFlowRunner(QObject):
         except Exception:
             pass
         return None
+
+    async def _save_stop_screenshot(self, manual: bool = False) -> None:
+        """Save a manual-stop snapshot before the connected controller is released."""
+        controller = getattr(getattr(self, "maafw", None), "controller", None)
+        if controller is None or not getattr(controller, "connected", False):
+            return
+        try:
+            snapshot = await self.maafw.screencap_test()
+            if snapshot is None:
+                return
+            png = _ndarray_to_png_bytes(snapshot)
+            if png is None:
+                return
+            directory = Path("debug") / "stop"
+            directory.mkdir(parents=True, exist_ok=True)
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            suffix = "_manual" if manual else ""
+            path = directory / f"stop_{timestamp}{suffix}.png"
+            path.write_bytes(png)
+            logger.info("停止截图已保存: %s", path)
+        except Exception:
+            logger.warning("保存停止截图失败", exc_info=True)
 
     async def _confirm_resource_run_if_needed(self) -> bool:
         """确认当前资源身份；停止或窗口退出会结束当前等待。"""
@@ -503,6 +526,7 @@ class TaskFlowRunner(QObject):
             if is_single_task_mode:
                 logger.debug(f"开始执行单个任务: {task_id}")
             self._tasks_started = True
+            self._acquire_sleep()
             for task in tasks_to_run:
                 if not task:
                     continue
@@ -614,6 +638,7 @@ class TaskFlowRunner(QObject):
 
             logger.critical(traceback.format_exc())
         finally:
+            self._restore_sleep()
             # 任务流退出信号：放在 finally 的最前面，确保监控等 UI 可以立即响应停止，
             # 不会被“完成后操作/清理”等耗时逻辑拖慢。
             if not self._task_flow_finished_emitted:
@@ -1134,6 +1159,7 @@ class TaskFlowRunner(QObject):
             _deep_merge_dict(final_override, pipeline_override)
 
             self._start_task_timeout(entry_text)
+            self._acquire_sleep()
             ok = await self.maafw.run_task(
                 entry_text,
                 final_override,
@@ -1143,6 +1169,7 @@ class TaskFlowRunner(QObject):
                 logger.error("插件 pipeline 任务执行失败: %s", entry_text)
             return bool(ok)
         finally:
+            self._restore_sleep()
             self._stop_task_timeout()
             try:
                 if reset_runtime_after_task:
@@ -1635,7 +1662,7 @@ class TaskFlowRunner(QObject):
                 self._stop_future = None
             else:
                 return await self.stop_task(manual=manual, post_stop=post_stop)
-        pending_stop = asyncio.create_task(self._stop_runtime(post_stop=post_stop))
+        pending_stop = asyncio.create_task(self._stop_runtime(post_stop=post_stop, manual=manual))
         self._stop_future = pending_stop
         try:
             await asyncio.shield(pending_stop)
@@ -1644,11 +1671,16 @@ class TaskFlowRunner(QObject):
                 self._stop_future = None
             raise
 
-    async def _stop_runtime(self, *, post_stop: bool):
+    async def _stop_runtime(self, *, post_stop: bool, manual: bool = False):
         self._stop_task_timeout()
         if self.fs_signal_bus:
             signalBus.log_output.emit("INFO", self.tr("Stopping task..."))
-        await self.maafw.stop_task(post_stop=post_stop)
+        try:
+            if manual:
+                await self._save_stop_screenshot(manual=True)
+            await self.maafw.stop_task(post_stop=post_stop)
+        finally:
+            self._restore_sleep()
         if self.fs_signal_bus:
             self.fs_signal_bus.fs_start_button_status.emit(
                 {"text": "START", "status": "enabled"}
@@ -1657,14 +1689,51 @@ class TaskFlowRunner(QObject):
             self._is_running = False
         logger.info("任务流停止")
 
+    def _acquire_sleep(self) -> None:
+        if self._es_handle is None:
+            self._es_handle = self._set_sleep_disabled()
+
+    @staticmethod
+    def _set_sleep_disabled() -> int | None:
+        if not sys.platform.startswith("win32"):
+            return None
+        try:
+            import ctypes
+
+            result = ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
+            if result:
+                return int(result) & 0xFFFFFFFF
+            logger.warning("SetThreadExecutionState(阻止休眠) 返回 0")
+        except Exception as exc:
+            logger.warning("阻止系统休眠失败: %s", exc)
+        return None
+
+    def _restore_sleep(self) -> None:
+        previous = getattr(self, "_es_handle", None)
+        if previous is None or not sys.platform.startswith("win32"):
+            return
+        try:
+            import ctypes
+
+            result = ctypes.windll.kernel32.SetThreadExecutionState(previous | 0x80000000)
+            if result:
+                self._es_handle = None
+            else:
+                logger.warning("SetThreadExecutionState(恢复休眠) 返回 0")
+        except Exception as exc:
+            logger.warning("恢复系统休眠失败: %s", exc)
+
     async def close_runtime(self):
         """Finish the active coroutine before the window releases native objects."""
         self._shutdown_requested = True
         execution_task = self._execution_task
-        await self.stop_task(manual=True)
-        if execution_task is not None and execution_task is not asyncio.current_task():
-            await asyncio.shield(execution_task)
-        await asyncio.to_thread(self.maafw.force_shutdown)
+        try:
+            await self.stop_task(manual=True)
+            if execution_task is not None and execution_task is not asyncio.current_task():
+                await asyncio.shield(execution_task)
+            await asyncio.to_thread(self.maafw.force_shutdown)
+        finally:
+            self._restore_sleep()
 
     def _start_task_timeout(self, entry: str):
         """开始任务超时计时，每小时检查一次（单任务模式下不启动）"""
