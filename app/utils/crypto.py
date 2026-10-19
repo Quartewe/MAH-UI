@@ -3,7 +3,7 @@ import platform
 from pathlib import Path
 from typing import Optional, Union
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 from app.utils.logger import logger
 
@@ -54,13 +54,40 @@ class CryptoManager:
 
     def encrypt_payload(self, value: Union[bytes, str]) -> bytes:
         """将字符串或字节数据加密后返回字节串。"""
+        if not isinstance(value, (bytes, str)):
+            raise TypeError("value must be bytes or str")
         data = value if isinstance(value, bytes) else value.encode("utf-8")
         return self.get_fernet().encrypt(data)
 
     def decrypt_payload(self, value: Union[bytes, str]) -> bytes:
         """将密文还原为原始字节串。"""
+        if not isinstance(value, (bytes, str)):
+            raise TypeError("value must be bytes or str")
         token = value if isinstance(value, bytes) else value.encode("utf-8")
         return self.get_fernet().decrypt(token)
+
+    def encrypt_text(self, value: str) -> str:
+        """加密文本，返回可直接写入 JSON 的密文。"""
+        return self.encrypt_payload(value).decode("utf-8")
+
+    def decrypt_text(
+        self, value: Union[bytes, str], *, fallback_to_plaintext: bool = False
+    ) -> str:
+        """解密文本；兼容迁移时允许读取旧版明文。"""
+        try:
+            return self.decrypt_payload(value).decode("utf-8")
+        except InvalidToken:
+            if not fallback_to_plaintext:
+                raise
+            return value.decode("utf-8") if isinstance(value, bytes) else value
+
+    def is_encrypted_text(self, value: Union[bytes, str]) -> bool:
+        """判断文本是否可使用当前应用密钥解密。"""
+        try:
+            self.decrypt_payload(value)
+            return True
+        except (InvalidToken, TypeError, ValueError):
+            return False
 
 
 crypto_manager = CryptoManager()
