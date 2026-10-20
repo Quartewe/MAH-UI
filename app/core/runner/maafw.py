@@ -293,9 +293,7 @@ maa_tasker_sink = MaaTaskerEventSink()
 class MaaFW(QObject):
 
     resource: Resource | None
-    controller: (
-        AdbController | Win32Controller | PlayCoverController | GamepadController | None
-    )
+    controller: Controller | None
     tasker: Tasker | None
     agent: AgentClient | None
 
@@ -729,6 +727,26 @@ class MaaFW(QObject):
     ) -> bool:
         controller = GamepadController(hwnd, gamepad_type, screencap_method)
         return self._connect_controller(controller, f"Failed to connect {hwnd} {gamepad_type}")
+
+    @asyncify
+    def connect_wlroots(self, wlr_socket_path: str, use_win32_vk_code: bool = False) -> bool:
+        if not sys.platform.startswith("linux"):
+            return False
+        from maa.controller import WlRootsController
+
+        controller = WlRootsController(wlr_socket_path, use_win32_vk_code)
+        return self._connect_controller(controller, f"Failed to connect {wlr_socket_path}")
+
+    @asyncify
+    def connect_macos(self, hwnd: int, screencap_method: int = 1, input_method: int = 1) -> bool:
+        if sys.platform != "darwin":
+            return False
+        from maa.controller import MacOSController
+
+        controller = MacOSController(
+            hwnd, screencap_method=screencap_method, input_method=input_method
+        )
+        return self._connect_controller(controller, f"Failed to connect {hwnd}")
 
     @staticmethod
     def _deactivate_controller(controller: Controller) -> None:

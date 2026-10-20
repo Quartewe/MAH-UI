@@ -1,5 +1,6 @@
 from asyncio.base_futures import _FINISHED
 import re
+import sys
 
 from PySide6.QtCore import Qt, QRunnable, QThreadPool, Signal, QObject
 from PySide6.QtWidgets import QWidget, QHBoxLayout
@@ -63,7 +64,11 @@ class DeviceFinderTask(QRunnable):
                         "emulator_params": emulator_params,
                     }
 
-            elif self.controller_type.lower() == "win32":
+            elif (
+                self.controller_type.lower() == "win32" and sys.platform == "win32"
+            ) or (
+                self.controller_type.lower() == "macos" and sys.platform == "darwin"
+            ):
                 devices = Toolkit.find_desktop_windows()
                 for device in devices:
                     device_mapping[
@@ -73,6 +78,10 @@ class DeviceFinderTask(QRunnable):
                         "class_name": device.class_name,
                         "hwnd": str(device.hwnd),
                     }
+                    if self.controller_type.lower() == "macos":
+                        device_mapping[f"{device.window_name or 'Unknow Window'}({device.hwnd})"]["window_id"] = str(device.hwnd)
+        except Exception as exc:
+            logger.error(f"Device discovery failed: {exc}")
         finally:
             # Convert all integer values that might exceed 64-bit signed limits to strings
             safe_mapping = {}
@@ -107,6 +116,7 @@ class DeviceFinderWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._init_ui()
+        self._macos_title_pattern = None
         self._win32_class_pattern = None
         self._win32_window_pattern = None
         self.current_controller_type = None
@@ -154,6 +164,12 @@ class DeviceFinderWidget(QWidget):
                     filtered[key] = device
             device_mapping = filtered
 
+        if controller_type.lower() == "macos" and self._macos_title_pattern:
+            device_mapping = {
+                key: device for key, device in device_mapping.items()
+                if self._macos_title_pattern.search(str(device.get("window_name") or ""))
+            }
+
         # 如果没有找到任何设备，仅发出信号，不清空已有下拉框内容
         if not device_mapping:
             self.no_device_found.emit(controller_type)
@@ -189,6 +205,9 @@ class DeviceFinderWidget(QWidget):
     def set_win32_filters(self, class_regex: str | None, window_regex: str | None):
         self._win32_class_pattern = self._compile_regex(class_regex, "class")
         self._win32_window_pattern = self._compile_regex(window_regex, "window")
+
+    def set_macos_filters(self, title_regex: str | None):
+        self._macos_title_pattern = self._compile_regex(title_regex, "macos title")
 
     def _compile_regex(self, pattern: str | None, label: str):
         if not pattern:

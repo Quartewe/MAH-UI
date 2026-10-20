@@ -253,6 +253,10 @@ def resolve_controller_type(
             continue
         if str(controller.get("name", "")).strip().lower() == normalized_name:
             controller_type = str(controller.get("type", "")).strip()
+            if controller_type.lower() == "wlroots":
+                wlroots = controller.get("wlroots") or {}
+                if wlroots.get("use_win32_vk_code", False):
+                    return "win32"
             return controller_type or None
     return None
 
