@@ -1,3 +1,4 @@
+from app.view.task_interface.components.panel_splitter import panel_column_margins
 from datetime import datetime
 from html import escape
 import math
@@ -85,7 +86,7 @@ class LogoutputWidget(QWidget):
         self._apply_theme_colors()
         qconfig.themeChanged.connect(self._apply_theme_colors)
         self.main_layout = QVBoxLayout(self)
-        self.main_layout.setContentsMargins(0, 8, 0, 20)
+        self.main_layout.setContentsMargins(*panel_column_margins("log"))
         self.main_layout.setSpacing(8)
         self.main_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
@@ -93,7 +94,7 @@ class LogoutputWidget(QWidget):
         if self.service_coordinator:
             # 监控标题栏
             monitor_title_layout = QHBoxLayout()
-            monitor_title_layout.setContentsMargins(0, 22, 0, 0)  # 上部避让12px
+            monitor_title_layout.setContentsMargins(0, 0, 0, 0)  # 上部避让12px
             monitor_title_layout.setSpacing(8)
 
             self.monitor_title_label = BodyLabel(self.tr("Monitor"))
@@ -145,6 +146,41 @@ class LogoutputWidget(QWidget):
         signalBus.log_zip_finished.connect(
             lambda: self.generate_log_zip_button.setEnabled(True)
         )
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.sync_panel_geometry()
+
+
+    def sync_panel_geometry(self) -> None:
+        """在分割条拖动或窗口尺寸变化后，同步监控与日志区域布局。"""
+        self._sync_monitor_card_size()
+
+
+    def _content_available_width(self) -> int:
+        left_margin, _, right_margin, _ = panel_column_margins("log")
+        content_width = self.contentsRect().width()
+        return max(content_width - left_margin - right_margin, 0)
+
+
+    def _sync_monitor_card_size(self) -> None:
+        if not getattr(self, "monitor_card", None):
+            return
+        available_width = self._content_available_width()
+        if available_width <= 0:
+            return
+        height = max(int(available_width * 9 / 16), 1)
+        if (
+            self._monitor_width == available_width
+            and self._monitor_height == height
+        ):
+            return
+        self._monitor_width = available_width
+        self._monitor_height = height
+        self.monitor_card.setFixedSize(available_width, height)
+        if hasattr(self, "monitor_widget"):
+            self.monitor_widget.set_preview_bounds(available_width, height)
+
 
     def _apply_theme_colors(self, *_):
         """根据当前主题调整日志文本颜色"""

@@ -346,6 +346,24 @@ class BaseListItem(QWidget):
                 break
             parent = parent.parent()
 
+    def enterEvent(self, event):
+        """鼠标进入本行时，主动告诉父列表更新悬浮高亮。
+
+        行组件是真实的 QWidget，会吃掉 MouseMove，父列表的 viewport 因此收不到移动，
+        qfluentwidgets 只靠 viewport 的 `entered` 信号更新 `delegate.hoverRow`，高亮就会
+        比鼠标慢一拍（配置行被撑满整行时几乎完全不更新）。Enter 事件不受影响，用它补齐。
+        """
+        super().enterEvent(event)
+        parent = self.parent()
+        while parent is not None:
+            # 不给 list_widget 加导入依赖（会循环导入），按约定方法名调用
+            setter = getattr(parent, "set_hover_item_widget", None)
+            if callable(setter):
+                setter(self)
+                return
+            parent = parent.parent()
+
+
     def _create_icon_label(
         self, icon_path: str, base_path: Path | None = None
     ) -> BodyLabel:
@@ -472,6 +490,8 @@ class TaskListItem(BaseListItem):
         self._apply_interface_constraints()
         # 更新图标
         self._update_icon()
+        if hasattr(self, "option_label"):
+            self._update_option_display()
 
     def _init_ui(self):
         # 创建水平布局
@@ -853,6 +873,46 @@ class TaskListItem(BaseListItem):
 
         return result
 
+    def _set_option_summary(self, text: str) -> None:
+        """用和其他任务相同的灰色小字显示当前选择。"""
+        display_text = text.strip()
+        if display_text:
+            self._option_full_text = display_text
+            self.option_label.setToolTip(display_text)
+            self.option_label.setText(display_text)
+            return
+        self._option_full_text = ""
+        self.option_label.setText("")
+        self.option_label.setToolTip("")
+
+
+    def _named_entry_label(self, section: str, name: str) -> str:
+        """按 interface 中的 name 取已翻译的 label。"""
+        raw = str(name or "").strip()
+        if not raw:
+            return ""
+        entries = self.interface.get(section, []) if isinstance(self.interface, dict) else []
+        if not isinstance(entries, list):
+            return raw
+        for entry in entries:
+            if isinstance(entry, dict) and str(entry.get("name", "")) == raw:
+                label = str(entry.get("label") or raw).strip()
+                return label or raw
+        return raw
+
+
+    def _base_task_option_summary(self) -> str | None:
+        """控制器显示当前类型，资源显示当前激活项。其他基础任务不显示。"""
+        if self.task.item_id not in (_CONTROLLER_, _RESOURCE_):
+            return None
+        task_option = self.task.task_option if isinstance(self.task.task_option, dict) else {}
+        if self.task.item_id == _CONTROLLER_:
+            return self._named_entry_label(
+                "controller", task_option.get("controller_type", "")
+            )
+        return self._named_entry_label("resource", task_option.get("resource", ""))
+
+
     def _update_option_display(self):
         """更新选项显示"""
         # 尝试从 service_coordinator 获取最新的 task 对象，确保使用最新的 task_option
@@ -865,11 +925,12 @@ class TaskListItem(BaseListItem):
                 # 如果获取失败，继续使用当前的 task 对象
                 pass
 
-        # 如果是基础任务，不显示选项
+        base_summary = self._base_task_option_summary()
+        if base_summary is not None:
+            self._set_option_summary(base_summary)
+            return
         if self.task.is_base_task():
-            self._option_full_text = ""
-            self.option_label.setText("")
-            self.option_label.setToolTip("")
+            self._set_option_summary("")
             return
 
         # 提取选项值（只显示当前选择的选项）

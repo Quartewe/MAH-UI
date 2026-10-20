@@ -98,6 +98,7 @@ from qfluentwidgets import FluentIcon as FIF
 
 from app.view.task_interface.task_interface_logic import TaskInterface
 from app.view.monitor_interface import MonitorInterface
+from app.view.dashboard_interface import DashboardInterface
 from app.view.schedule_interface.schedule_interface import ScheduleInterface
 from app.view.setting_interface.setting_interface import (
     SettingInterface,
@@ -520,6 +521,15 @@ class MainWindow(MSFluentWindow):
         # 初始化窗口
         self.initWindow()
         # 创建子界面
+        self.DashboardInterface = DashboardInterface(
+            self.service_coordinator,
+            open_task=lambda: self.switchTo(self.TaskInterface),
+            start_task=self._start_from_dashboard,
+            open_monitor=lambda: self.switchTo(self.MonitorInterface),
+            open_schedule=lambda: self.switchTo(self.ScheduleInterface),
+            open_setting=lambda: self.switchTo(self.SettingInterface),
+        )
+        self.addSubInterface(self.DashboardInterface, FIF.HOME, self.tr("Home"))
         self.TaskInterface = TaskInterface(self.service_coordinator)
         self.addSubInterface(self.TaskInterface, FIF.CHECKBOX, self.tr("Task"))
         """self.SpecialTaskInterface = SpecialTaskInterface(self.service_coordinator)
@@ -602,6 +612,8 @@ class MainWindow(MSFluentWindow):
             logger.info("多资源适配已开启，Announcement 不会显示在导航栏")
 
         self._initialize_plugins()
+        self.switchTo(self._resolve_startup_interface())
+        self.stackedWidget.currentChanged.connect(lambda _index: self._save_last_active_page())
 
         # 添加导航项
         self.splashScreen.finish()
@@ -647,6 +659,50 @@ class MainWindow(MSFluentWindow):
 
         logger.info(" 主界面初始化完成。")
         self._schedule_startup_cleanup_old_debug_files()
+
+    def _startup_page_interface_map(self) -> dict[str, QWidget | None]:
+        """启动页 key 到对应界面的映射（不含 Bundle/Announcement）。"""
+        return {
+            "home": getattr(self, "DashboardInterface", None),
+            "task": getattr(self, "TaskInterface", None),
+            "monitor": getattr(self, "MonitorInterface", None),
+            "schedule": getattr(self, "ScheduleInterface", None),
+            "setting": getattr(self, "SettingInterface", None),
+        }
+
+
+    def _resolve_startup_interface(self) -> QWidget | None:
+        """根据 cfg.startup_page 选择启动后默认展示的页面。"""
+        page_key = str(cfg.get(cfg.startup_page) or "home")
+        if page_key == "last":
+            page_key = str(cfg.get(cfg.last_active_page) or "home")
+
+        mapping = self._startup_page_interface_map()
+        interface = mapping.get(page_key)
+        if interface is None:
+            return mapping.get("home")
+        return interface
+
+
+    def _save_last_active_page(self) -> None:
+        """记录当前所在页面，供下次以 startup_page=last 启动时恢复。"""
+        try:
+            current = self.stackedWidget.currentWidget()
+            if current is None:
+                return
+            for key, widget in self._startup_page_interface_map().items():
+                if widget is not None and widget is current:
+                    cfg.set(cfg.last_active_page, key)
+                    return
+        except Exception as exc:
+            logger.debug("保存上次页面失败（已忽略）: %s", exc)
+
+
+    def _start_from_dashboard(self) -> None:
+        self.switchTo(self.TaskInterface)
+        if self.service_coordinator.task_runner.is_running():
+            return
+        self.TaskInterface._on_run_button_clicked()
 
     def _is_windows_platform(self) -> bool:
         return sys.platform.startswith("win32")
@@ -3581,6 +3637,8 @@ class MainWindow(MSFluentWindow):
             self._title_rgb_timer.stop()
 
         self._save_window_geometry_if_needed()
+        self._save_last_active_page()
+        self.TaskInterface.save_panel_layout()
 
         # 清理托盘图标，避免 Windows 托盘残影
         self._dispose_tray_icon()

@@ -279,34 +279,20 @@ class MonitorWidget(QWidget):
         
         self.preview_label.setPixmap(scaled)
 
+    def set_preview_bounds(self, width: int, height: int) -> None:
+        self._preview_bounds = (max(1, width), max(1, height))
+        image_size = self._current_pil_image.size if self._current_pil_image is not None else (16, 9)
+        self._update_component_size(*image_size)
+        self._refresh_preview_image()
+
     def _update_component_size(self, image_width: int, image_height: int) -> None:
-        """根据图片尺寸更新组件大小"""
-        # 判断是横向还是纵向
-        is_landscape = image_width >= image_height
-        
-        # 如果方向没有变化，不需要更新
-        if hasattr(self, '_is_landscape') and self._is_landscape == is_landscape:
-            # 检查尺寸是否匹配
-            if is_landscape:
-                if self._monitor_width == 344 and self._monitor_height == 194:
-                    return
-            else:
-                if self._monitor_width == 194 and self._monitor_height == 344:
-                    return
-        
-        # 更新方向标志
-        self._is_landscape = is_landscape
-        
-        # 根据方向设置预览尺寸
-        if is_landscape:
-            # 横向：1280x720 -> 344x194 (16:9)
-            self._monitor_width = 344
-            self._monitor_height = 194
-        else:
-            # 纵向：720x1280 -> 194x344 (9:16)
-            self._monitor_width = 194
-            self._monitor_height = 344
-        
+        if image_width <= 0 or image_height <= 0:
+            return
+        self._is_landscape = image_width >= image_height
+        bounds = getattr(self, "_preview_bounds", (344, 194) if self._is_landscape else (194, 344))
+        scale = min(bounds[0] / image_width, bounds[1] / image_height)
+        self._monitor_width = max(1, round(image_width * scale))
+        self._monitor_height = max(1, round(image_height * scale))
         # 更新组件尺寸
         self.preview_card.setFixedSize(self._monitor_width, self._monitor_height)
         self.preview_label.setFixedSize(self._monitor_width, self._monitor_height)
@@ -989,4 +975,3 @@ class MonitorWidget(QWidget):
             loop = None
         if loop and loop.is_running():
             loop.create_task(self._handle_controller_disconnection())
-

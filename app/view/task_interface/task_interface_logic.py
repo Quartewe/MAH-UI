@@ -13,6 +13,7 @@ from qfluentwidgets import (
 from app.view.task_interface.task_interface_ui import UI_TaskInterface
 from app.utils.logger import logger
 from app.common.config import cfg, Config
+from app.common.signal_bus import signalBus
 
 
 class TaskInterface(UI_TaskInterface, QWidget):
@@ -25,6 +26,9 @@ class TaskInterface(UI_TaskInterface, QWidget):
         self.setupUi(self)
         self.service_coordinator = service_coordinator
 
+        self.main_splitter.panel_geometry_changed.connect(self.log_output_widget.sync_panel_geometry)
+        signalBus.task_interface_layout_reset_requested.connect(self._reset_panel_layout)
+        self._panel_layout_initialized = False
         self.task_info.set_title(self.tr("Task Information"))
         self.config_selection.set_title(self.tr("Configuration Selection"))
 
@@ -39,6 +43,22 @@ class TaskInterface(UI_TaskInterface, QWidget):
         self.service_coordinator.fs_signals.fs_start_button_status.connect(
             self._on_button_status_changed
         )
+
+    def _restore_panel_layout(self):
+        if self._panel_layout_initialized or not self.isVisible():
+            return
+        if not self.main_splitter.restore_layout_from_config():
+            self.main_splitter.apply_default_layout()
+        self._panel_layout_initialized = True
+        self.log_output_widget.sync_panel_geometry()
+
+    def _reset_panel_layout(self):
+        self.main_splitter.reset_saved_layout()
+        self.log_output_widget.sync_panel_geometry()
+
+    def save_panel_layout(self):
+        if self._panel_layout_initialized:
+            self.main_splitter.save_layout_to_config()
 
     def _on_start_button_clicked(self):
         """处理开始按钮点击事件"""
@@ -178,6 +198,7 @@ class TaskInterface(UI_TaskInterface, QWidget):
     def showEvent(self, event: QShowEvent):
         """界面显示时自动选中第0个任务"""
         super().showEvent(event)
+        QTimer.singleShot(0, self._restore_panel_layout)
         # 使用定时器延迟执行，确保任务列表已经加载完成
         def _reset_ui():
             # 清除选项面板

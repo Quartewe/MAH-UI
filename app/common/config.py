@@ -198,6 +198,16 @@ class Config(QConfig):
         "Task", "monitor_recognition_roi_enabled", True, BoolValidator()
     )
 
+    task_interface_panel_layout = ConfigItem("Task", "task_interface_panel_layout", "")
+    startup_page = OptionsConfigItem(
+        "MainWindow", "startup_page", "home",
+        OptionsValidator(["last", "home", "task", "monitor", "schedule", "setting"]),
+    )
+    last_active_page = ConfigItem("MainWindow", "last_active_page", "home")
+    home_cover_image_path = ConfigItem(
+        "Personalization", "home_cover_image_path", ""
+    )
+
     # ===== 日志设置 =====
     log_zip_include_images = ConfigItem(
         "Log", "log_zip_include_images", False, BoolValidator()

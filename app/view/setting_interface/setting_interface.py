@@ -41,6 +41,7 @@ from qfluentwidgets import (
     MessageBoxBase,
     OptionsSettingCard,
     PrimaryPushSettingCard,
+    PushSettingCard,
     ScrollArea,
     SettingCardGroup,
     SwitchSettingCard,
@@ -54,6 +55,7 @@ from qfluentwidgets import (
 
 from app.utils.markdown_helper import render_markdown
 from app.widget.notice_message import NoticeMessageBox
+from app.utils.release_notes import load_release_notes, save_release_note, resolve_project_name
 from app.common.config import cfg, isWin11, Config
 from app.common.__version__ import __version__ as UI_VERSION
 from app.common.signal_bus import signalBus
@@ -1138,6 +1140,22 @@ class SettingInterface(QWidget):
         if not sys.platform.startswith("win32"):
             # Windows 专属功能：其它平台禁用
             self.minimize_to_tray_card.setEnabled(False)
+        self.startup_page_card = ComboBoxSettingCard(
+            cfg.startup_page,
+            FIF.HOME,
+            self.tr("Initial Page"),
+            self.tr("Choose which page to show after launch"),
+            texts=[
+                self.tr("Last visited"),
+                self.tr("Home"),
+                self.tr("Task"),
+                self.tr("Monitor"),
+                self.tr("Schedule"),
+                self.tr("Setting"),
+            ],
+            parent=self.start_Setting,
+        )
+        self.start_Setting.addSettingCard(self.startup_page_card)
         self.start_Setting.addSettingCard(self.run_after_startup)
         self.start_Setting.addSettingCard(self.auto_minimize_card)
         self.start_Setting.addSettingCard(self.minimize_to_tray_card)
@@ -1264,6 +1282,62 @@ class SettingInterface(QWidget):
         self.background_image_card.hBoxLayout.insertWidget(
             clear_insert_index + 1, self.background_image_clear_button, 0
         )
+
+        home_cover_path_value = cfg.get(cfg.home_cover_image_path) or ""
+        self.home_cover_image_card = LineEditCard(
+            FIF.PHOTO,
+            self.tr("Home Cover Image"),
+            holderText=home_cover_path_value,
+            content=self.tr("Select an image as home cover"),
+            parent=self.personalGroup,
+            num_only=False,
+            button=True,
+        )
+        self.home_cover_image_card.lineEdit.setPlaceholderText(
+            self.tr("Choose an image file (png/jpg/webp/bmp)")
+        )
+        self.home_cover_image_card.lineEdit.setText(home_cover_path_value)
+        self.home_cover_image_card.lineEdit.setClearButtonEnabled(True)
+        self.home_cover_image_card.toolbutton.installEventFilter(
+            ToolTipFilter(
+                self.home_cover_image_card.toolbutton,
+                0,
+                ToolTipPosition.TOP,
+            )
+        )
+        self.home_cover_image_card.toolbutton.setToolTip(self.tr("Browse image file"))
+        self.home_cover_image_card.toolbutton.clicked.connect(
+            self._choose_home_cover_image
+        )
+        self.home_cover_image_card.lineEdit.editingFinished.connect(
+            self._on_home_cover_path_editing_finished
+        )
+
+        self.home_cover_image_clear_button = ToolButton(
+            FIF.DELETE, self.home_cover_image_card
+        )
+        self.home_cover_image_clear_button.installEventFilter(
+            ToolTipFilter(
+                self.home_cover_image_clear_button,
+                0,
+                ToolTipPosition.TOP,
+            )
+        )
+        self.home_cover_image_clear_button.setToolTip(self.tr("Clear home cover image"))
+        self.home_cover_image_clear_button.clicked.connect(self._clear_home_cover_image)
+        clear_insert_index = self.home_cover_image_card.hBoxLayout.count() - 1
+        self.home_cover_image_card.hBoxLayout.insertSpacing(clear_insert_index, 8)
+        self.home_cover_image_card.hBoxLayout.insertWidget(
+            clear_insert_index + 1, self.home_cover_image_clear_button, 0
+        )
+
+        self.personalGroup.addSettingCard(self.home_cover_image_card)
+        self.reset_task_layout_card = PushSettingCard(
+            self.tr("Reset"), FIF.SYNC, self.tr("Task panel layout"),
+            self.tr("Restore the default task panel widths"), parent=self.personalGroup,
+        )
+        self.reset_task_layout_card.clicked.connect(signalBus.task_interface_layout_reset_requested.emit)
+        self.personalGroup.addSettingCard(self.reset_task_layout_card)
 
         self.background_opacity_card = SliderSettingCard(
             FIF.TRANSPARENT,
@@ -2228,27 +2302,7 @@ class SettingInterface(QWidget):
         )
 
     def _get_project_name(self) -> str:
-        """获取当前项目名称，用于更新日志等功能。
-
-        优先使用已保存的 self.name，如果不存在则从 interface 数据中获取。
-
-        Returns:
-            项目名称，如果无法获取则返回默认值 "MFW_CFA"
-        """
-        # 如果已经设置了 self.name，直接使用
-        if hasattr(self, "name") and self.name:
-            return self.name
-
-        # 否则从 interface 数据中获取
-        metadata = self._get_interface_metadata()
-        name = metadata.get("name", "")
-        if name:
-            # 保存到 self.name 以便后续使用
-            self.name = name
-            return name
-
-        # 如果都获取不到，返回默认值
-        return "MFW_CFA"
+        return resolve_project_name(self._get_interface_metadata(), cached_name=getattr(self, "name", None))
 
     def _apply_theme_from_config(self):
         """确保设置界面初始化时与全局主题同步。"""
@@ -2287,6 +2341,56 @@ class SettingInterface(QWidget):
             # 字体已使用点大小模式，直接增加点大小
             font.setPointSize(base_size + 2)
         self.setFont(font)
+
+    def _choose_home_cover_image(self):
+        """弹出文件选择器选择首页封面图。"""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            self.tr("Select home cover image"),
+            str(Path.home()),
+            self.tr("Images (*.png *.jpg *.jpeg *.bmp *.webp)"),
+        )
+        if not path:
+            return
+        self._update_home_cover_image(path)
+
+
+    def _clear_home_cover_image(self):
+        """清除首页封面图配置。"""
+        if not hasattr(self, "home_cover_image_card"):
+            return
+        self._update_home_cover_image("")
+
+
+    def _on_home_cover_path_editing_finished(self):
+        """手动输入首页封面路径后校验并应用。"""
+        if not hasattr(self, "home_cover_image_card"):
+            return
+        path = self.home_cover_image_card.lineEdit.text().strip()
+        if not path:
+            self._update_home_cover_image("")
+            return
+        self._update_home_cover_image(path, notify_missing=True)
+
+
+    def _update_home_cover_image(self, path: str, notify_missing: bool = False):
+        """更新配置中的首页封面图路径并通知首页。"""
+        normalized = str(Path(path).expanduser()) if path else ""
+        if normalized and not Path(normalized).is_file():
+            if notify_missing:
+                signalBus.info_bar_requested.emit(
+                    "warning", self.tr("Image file does not exist")
+                )
+            previous = cfg.get(cfg.home_cover_image_path) or ""
+            self.home_cover_image_card.lineEdit.setText(previous)
+            self.home_cover_image_card.lineEdit.setToolTip(previous)
+            return
+
+        cfg.set(cfg.home_cover_image_path, normalized)
+        self.home_cover_image_card.lineEdit.setText(normalized)
+        self.home_cover_image_card.lineEdit.setToolTip(normalized)
+        signalBus.home_cover_image_changed.emit(normalized)
+
 
     def _choose_background_image(self):
         """弹出文件选择器选择背景图。"""
@@ -3297,48 +3401,10 @@ class SettingInterface(QWidget):
         signalBus.title_changed.emit()
 
     def _save_release_note(self, version: str, content: str):
-        """保存更新日志到文件"""
-        import os
-
-        # 获取项目名称，用于创建对应的文件夹
-        project_name = self._get_project_name()
-        release_notes_dir = f"./release_notes/{project_name}"
-        os.makedirs(release_notes_dir, exist_ok=True)
-
-        # 清理版本号中的非法字符作为文件名
-        safe_version = version.replace("/", "-").replace("\\", "-").replace(":", "-")
-        file_path = os.path.join(release_notes_dir, f"{safe_version}.md")
-
-        try:
-            with open(file_path, "w", encoding="utf-8") as f:
-                f.write(content)
-            logger.info(f"更新日志已保存到: {file_path}")
-        except Exception as e:
-            logger.error(f"保存更新日志失败: {e}")
+        return save_release_note(self._get_project_name(), version, content)
 
     def _load_release_notes(self, name: str) -> dict:
-        """加载所有已保存的更新日志"""
-        import os
-
-        release_notes_dir = f"./release_notes/{name}"
-        notes = {}
-
-        if not os.path.exists(release_notes_dir):
-            return notes
-
-        try:
-            for filename in os.listdir(release_notes_dir):
-                if filename.endswith(".md"):
-                    version = filename[:-3]  # 移除 .md 后缀
-                    file_path = os.path.join(release_notes_dir, filename)
-                    with open(file_path, "r", encoding="utf-8") as f:
-                        notes[version] = f.read()
-        except Exception as e:
-            logger.error(f"加载更新日志失败: {e}")
-
-        # 按版本号排序（降序，最新版本在前）
-        sorted_notes = dict(sorted(notes.items(), key=lambda x: x[0], reverse=True))
-        return sorted_notes
+        return load_release_notes(name)
 
     def _on_update_start_clicked(self):
         """点击开始更新"""
