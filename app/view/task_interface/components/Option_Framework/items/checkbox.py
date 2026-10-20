@@ -11,6 +11,7 @@ from app.utils.logger import logger
 from app.common.signal_bus import signalBus
 from app.core.utils.option_checkbox import clamp_checkbox_selection, get_checkbox_limits
 from .base import OptionItemBase
+from app.common.fluent_tooltip import apply_fluent_tooltip
 
 
 class CheckBoxOptionItem(OptionItemBase):
@@ -63,7 +64,7 @@ class CheckBoxOptionItem(OptionItemBase):
 
             cb = CheckBox(label)
             if description:
-                cb.setToolTip(description)
+                apply_fluent_tooltip(cb, description)
 
             cb.stateChanged.connect(self._on_checkbox_changed)
             checkbox_layout.addWidget(cb)

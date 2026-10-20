@@ -25,6 +25,7 @@ from qfluentwidgets.components.widgets.menu import RoundMenu
 
 from app.utils.logger import logger
 from app.view.task_interface.components.Option_Framework.animations import HeightAnimator
+from app.common.fluent_tooltip import apply_fluent_tooltip
 
 if TYPE_CHECKING:
     from PySide6.QtWidgets import QLayout
@@ -418,9 +419,7 @@ class OptionItemBase(QWidget):
             """
         )
         indicator.setCursor(Qt.CursorShape.PointingHandCursor)
-        filter_obj = ToolTipFilter(indicator)
-        indicator.installEventFilter(filter_obj)
-        indicator.setToolTip(tooltip_text)
+        apply_fluent_tooltip(indicator, tooltip_text)
         return indicator
 
     def _create_label_with_optional_icon(
