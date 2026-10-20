@@ -58,7 +58,7 @@ def test_startup_page_resolution(page, last, wanted):
 @pytest.mark.parametrize("running", [False, True])
 def test_home_start_respects_running_task(running):
     start = Mock()
-    state = SimpleNamespace(switchTo=Mock(), TaskInterface=SimpleNamespace(_on_run_button_clicked=start), service_coordinator=SimpleNamespace(task_runner=SimpleNamespace(is_running=lambda: running)))
+    state = SimpleNamespace(switchTo=Mock(), TaskInterface=SimpleNamespace(_on_run_button_clicked=start), service_coordinator=SimpleNamespace(task_runner=SimpleNamespace(is_running=running)))
     methods(WINDOW, "MainWindow", ["_start_from_dashboard"])["_start_from_dashboard"](state)
     assert start.call_count == (0 if running else 1)
 
@@ -108,15 +108,22 @@ def test_invalid_saved_panel_widths_are_rejected(value):
 def test_base_summary_uses_labels_and_updates():
     state = SimpleNamespace(service_coordinator=None, task=SimpleNamespace(item_id="resource", task_option={"resource": "r"}, is_base_task=lambda: True), interface={"resource": [{"name": "r", "label": "Resource label"}], "controller": [{"name": "a", "label": "ADB label"}]}, option_label=Mock())
     names = ["_set_option_summary", "_named_entry_label", "_base_task_option_summary", "_update_option_display"]
-    bound(ITEM, "TaskListItem", names, state, _CONTROLLER_="controller", _RESOURCE_="resource")
+    tooltip = Mock()
+    bound(ITEM, "TaskListItem", names, state, _CONTROLLER_="controller", _RESOURCE_="resource", apply_fluent_tooltip=tooltip)
     state._update_option_display()
     state.option_label.setText.assert_called_with("Resource label")
+    tooltip.assert_called_with(state.option_label, "Resource label")
     state.task.item_id = "controller"
     state.task.task_option = {"controller_type": "a"}
     state._update_option_display()
     state.option_label.setText.assert_called_with("ADB label")
+    tooltip.assert_called_with(state.option_label, "ADB label")
     state.task.task_option = {"controller_type": "new-controller"}
     assert state._base_task_option_summary() == "new-controller"
+    state._set_option_summary(" ")
+    state.option_label.setText.assert_called_with("")
+    tooltip.assert_called_with(state.option_label, "")
+    assert state._option_full_text == ""
 
 
 def test_hover_maps_row_widgets_and_ignores_unattached_rows():
@@ -222,7 +229,7 @@ def test_dashboard_and_splitter_offscreen(tmp_path):
     logo = QPixmap(100, 100); logo.fill(QColor("#389072"))
     values = {"home_cover_image_path": "", "task_interface_panel_layout": "0.25,0.5,0.25"}
     cfg = config(values)
-    scope = source_view(DASHBOARD, cfg=cfg, signalBus=Mock(), version_meta=SimpleNamespace(__version__="test"), ServiceCoordinator=object, OptionLabel=Label, load_app_logo_pixmap=lambda: logo, render_markdown=lambda s: s, apply_rich_text_html=lambda label, html: label.setText(html), load_release_notes=lambda _: {"v1.2.0": "Local update note"}, resolve_project_name=lambda _: "MAH")
+    scope = source_view(DASHBOARD, cfg=cfg, signalBus=Mock(), version_meta=SimpleNamespace(__version__="test"), ServiceCoordinator=object, OptionLabel=Label, load_app_logo_pixmap=lambda: logo, render_markdown=lambda s: s, apply_rich_text_html=lambda label, html: label.setText(html), apply_fluent_tooltip=Mock(), load_release_notes=lambda _: {"v1.2.0": "Local update note"}, resolve_project_name=lambda _: "MAH")
     # Replace this method-local Maa import before any widget construction.
     scope["_read_maafw_version"] = lambda: "test-framework"
     coordinator = SimpleNamespace(task_service=SimpleNamespace(interface={"name": "MAH", "version": "1.0", "description": "Local dashboard"}), interface_manager=SimpleNamespace(resolve_display_name=lambda _: "MAH"), _interface_path=None)

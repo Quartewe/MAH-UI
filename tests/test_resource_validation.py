@@ -349,6 +349,7 @@ def entry_state(accepted):
     bus = SimpleNamespace(log_output=Mock(), task_status_changed=Mock(), task_flow_finished=Mock())
     notice = lambda *args, **kwargs: events.append("notice")
     ns = {"asyncio": fake_asyncio(), "logger": Mock(), "signalBus": bus,
+          "Path": Path, "requires_device": lambda task: task.requires_device,
           "QTimer": SimpleNamespace(singleShot=Mock()), "send_notice": notice,
           "NoticeTiming": SimpleNamespace(WHEN_FLOW_STARTED=1),
           "_CONTROLLER_": "Controller", "_RESOURCE_": "Resource", "POST_ACTION": "Post"}
@@ -356,6 +357,7 @@ def entry_state(accepted):
     controller = SimpleNamespace(task_option={"controller_type": "Adb"})
     resource = SimpleNamespace(task_option={"resource": "Default"})
     tasks = {"Controller": controller, "Resource": resource}
+    device_task = SimpleNamespace(requires_device=True)
     async def confirm():
         events.append("confirm")
         return accepted
@@ -371,6 +373,9 @@ def entry_state(accepted):
         _reset_task_timeout_state=Mock(), _update_bundle_path_from_current_config=Mock(),
         _validate_base_controller_and_resource=Mock(return_value=None),
         _confirm_resource_run_if_needed=AsyncMock(side_effect=confirm),
+        _collect_tasks_to_run=Mock(return_value=[device_task]),
+        bundle_path="fixed-test-bundle", _pi_environment=Mock(return_value={}),
+        _execute_pretasks=AsyncMock(return_value=True),
         load_resources=AsyncMock(side_effect=load), _apply_agent_and_custom_components=Mock(),
         _build_default_pipeline_override=Mock(), connect_device=AsyncMock(),
         _stop_task_timeout=Mock(), tr=lambda text: text,

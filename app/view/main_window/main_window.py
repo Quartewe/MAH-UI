@@ -708,7 +708,7 @@ class MainWindow(MSFluentWindow):
 
     def _start_from_dashboard(self) -> None:
         self.switchTo(self.TaskInterface)
-        if self.service_coordinator.task_runner.is_running():
+        if self.service_coordinator.task_runner.is_running:
             return
         self.TaskInterface._on_run_button_clicked()
 
