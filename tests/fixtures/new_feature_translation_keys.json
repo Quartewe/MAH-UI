@@ -1,0 +1,738 @@
+[
+  [
+    "AddTaskDialog",
+    "Click to add a task. Right-click to remove one. The same task can be added multiple times."
+  ],
+  [
+    "AddTaskDialog",
+    "Default Group"
+  ],
+  [
+    "AddTaskDialog",
+    "Please select at least one task"
+  ],
+  [
+    "AddTaskDialog",
+    "Selected: {} task(s)"
+  ],
+  [
+    "BundleInterface",
+    "Bundle configuration not found: {}"
+  ],
+  [
+    "BundleInterface",
+    "Bundle interface not found: {}"
+  ],
+  [
+    "BundleInterface",
+    "Update failed for bundle: {}"
+  ],
+  [
+    "BundleInterface",
+    "{count} bundle update(s) failed"
+  ],
+  [
+    "CheckBoxOptionItem",
+    "Please select at least {} items"
+  ],
+  [
+    "CheckBoxOptionItem",
+    "You can select at most {} items"
+  ],
+  [
+    "ControllerSettingWidget",
+    "(No description for this category.)"
+  ],
+  [
+    "ControllerSettingWidget",
+    "(No description for this method.)"
+  ],
+  [
+    "ControllerSettingWidget",
+    "Auto Fill Emulator Launch Data"
+  ],
+  [
+    "ControllerSettingWidget",
+    "This method is disabled."
+  ],
+  [
+    "ControllerSettingWidget",
+    "Wayland Socket Path"
+  ],
+  [
+    "ControllerSettingWidget",
+    "Window ID"
+  ],
+  [
+    "DashboardInterface",
+    "(unknown)"
+  ],
+  [
+    "DashboardInterface",
+    "A More Modern Console Interface"
+  ],
+  [
+    "DashboardInterface",
+    "ChainFlow Assistant"
+  ],
+  [
+    "DashboardInterface",
+    "Configure and execute automation tasks"
+  ],
+  [
+    "DashboardInterface",
+    "Configure scheduled runs and force start"
+  ],
+  [
+    "DashboardInterface",
+    "FrameWork Version"
+  ],
+  [
+    "DashboardInterface",
+    "Monitor"
+  ],
+  [
+    "DashboardInterface",
+    "No summary available"
+  ],
+  [
+    "DashboardInterface",
+    "No update log found locally.\n\nPlease check for updates first, or visit the GitHub releases page."
+  ],
+  [
+    "DashboardInterface",
+    "Resource Version"
+  ],
+  [
+    "DashboardInterface",
+    "Schedule"
+  ],
+  [
+    "DashboardInterface",
+    "Setting"
+  ],
+  [
+    "DashboardInterface",
+    "Start"
+  ],
+  [
+    "DashboardInterface",
+    "Task"
+  ],
+  [
+    "DashboardInterface",
+    "Theme, update, and resource management"
+  ],
+  [
+    "DashboardInterface",
+    "Update Log"
+  ],
+  [
+    "DashboardInterface",
+    "View full changelog in Settings > Open update log."
+  ],
+  [
+    "DashboardInterface",
+    "View real-time frames and runtime status"
+  ],
+  [
+    "LogZipDialog",
+    " calculating..."
+  ],
+  [
+    "LogZipDialog",
+    "Choose log files and image folders to include. Both logs and images can be filtered by time range."
+  ],
+  [
+    "LogZipDialog",
+    "Default is all log categories with time range set to all."
+  ],
+  [
+    "LogZipDialog",
+    "Other"
+  ],
+  [
+    "LogZipDialog",
+    "maa.log / maafw*.log (including .bak)"
+  ],
+  [
+    "LogZipDialog",
+    "on_error (debug/on_error)"
+  ],
+  [
+    "LogZipDialog",
+    "other .log/.txt"
+  ],
+  [
+    "LogZipDialog",
+    "other images (including live logs)"
+  ],
+  [
+    "LogZipDialog",
+    "screenshot (debug/screenshot)"
+  ],
+  [
+    "LogZipDialog",
+    "stop (debug/stop)"
+  ],
+  [
+    "LogZipDialog",
+    "vision (debug/vision)"
+  ],
+  [
+    "LogZipDialog",
+    "within 1 hour"
+  ],
+  [
+    "LogZipDialog",
+    "within 12 hours"
+  ],
+  [
+    "LogZipDialog",
+    "within 24 hours"
+  ],
+  [
+    "LogZipDialog",
+    "within 48 hours"
+  ],
+  [
+    "LogZipDialog",
+    "within 6 hours"
+  ],
+  [
+    "LogZipDialog",
+    "within 72 hours"
+  ],
+  [
+    "MainWindow",
+    "Home"
+  ],
+  [
+    "MultiResourceUpdate",
+    "Service is not ready, cannot check for updates"
+  ],
+  [
+    "OneBotNoticeType",
+    "Access Token (optional):"
+  ],
+  [
+    "OneBotNoticeType",
+    "Group"
+  ],
+  [
+    "OneBotNoticeType",
+    "OneBot HTTP API URL:"
+  ],
+  [
+    "OneBotNoticeType",
+    "OneBot Status:"
+  ],
+  [
+    "OneBotNoticeType",
+    "Private"
+  ],
+  [
+    "OneBotNoticeType",
+    "QQ or group number"
+  ],
+  [
+    "OneBotNoticeType",
+    "Target ID:"
+  ],
+  [
+    "OneBotNoticeType",
+    "Target Type:"
+  ],
+  [
+    "ResourceRunConfirmDialog",
+    "(unknown)"
+  ],
+  [
+    "ResourceRunConfirmDialog",
+    "Cancel"
+  ],
+  [
+    "ResourceRunConfirmDialog",
+    "Confirm"
+  ],
+  [
+    "ResourceRunConfirmDialog",
+    "Confirm the resource you are about to run"
+  ],
+  [
+    "ResourceRunConfirmDialog",
+    "Contact"
+  ],
+  [
+    "ResourceRunConfirmDialog",
+    "GitHub"
+  ],
+  [
+    "ResourceRunConfirmDialog",
+    "Not provided"
+  ],
+  [
+    "ResourceRunConfirmDialog",
+    "Please verify the resource name, contact and repository before running."
+  ],
+  [
+    "ResourceRunConfirmDialog",
+    "Resource"
+  ],
+  [
+    "ScheduleInterface",
+    "April"
+  ],
+  [
+    "ScheduleInterface",
+    "August"
+  ],
+  [
+    "ScheduleInterface",
+    "Custom"
+  ],
+  [
+    "ScheduleInterface",
+    "Daily every {n} day(s) at {time}"
+  ],
+  [
+    "ScheduleInterface",
+    "December"
+  ],
+  [
+    "ScheduleInterface",
+    "Every month"
+  ],
+  [
+    "ScheduleInterface",
+    "Failed to remove schedule."
+  ],
+  [
+    "ScheduleInterface",
+    "Failed to update schedule."
+  ],
+  [
+    "ScheduleInterface",
+    "February"
+  ],
+  [
+    "ScheduleInterface",
+    "First"
+  ],
+  [
+    "ScheduleInterface",
+    "Fourth"
+  ],
+  [
+    "ScheduleInterface",
+    "Friday"
+  ],
+  [
+    "ScheduleInterface",
+    "January"
+  ],
+  [
+    "ScheduleInterface",
+    "July"
+  ],
+  [
+    "ScheduleInterface",
+    "June"
+  ],
+  [
+    "ScheduleInterface",
+    "Last"
+  ],
+  [
+    "ScheduleInterface",
+    "March"
+  ],
+  [
+    "ScheduleInterface",
+    "May"
+  ],
+  [
+    "ScheduleInterface",
+    "Monday"
+  ],
+  [
+    "ScheduleInterface",
+    "Monthly ({month}) on day {day} at {time}"
+  ],
+  [
+    "ScheduleInterface",
+    "Monthly ({month}) on the {ordinal} {weekday} at {time}"
+  ],
+  [
+    "ScheduleInterface",
+    "November"
+  ],
+  [
+    "ScheduleInterface",
+    "October"
+  ],
+  [
+    "ScheduleInterface",
+    "Retry system synchronization"
+  ],
+  [
+    "ScheduleInterface",
+    "Reuse existing instance"
+  ],
+  [
+    "ScheduleInterface",
+    "Run elevated"
+  ],
+  [
+    "ScheduleInterface",
+    "Saturday"
+  ],
+  [
+    "ScheduleInterface",
+    "Second"
+  ],
+  [
+    "ScheduleInterface",
+    "September"
+  ],
+  [
+    "ScheduleInterface",
+    "Single at {time}"
+  ],
+  [
+    "ScheduleInterface",
+    "Sunday"
+  ],
+  [
+    "ScheduleInterface",
+    "Synchronization failed"
+  ],
+  [
+    "ScheduleInterface",
+    "System synchronization complete"
+  ],
+  [
+    "ScheduleInterface",
+    "System synchronization failed."
+  ],
+  [
+    "ScheduleInterface",
+    "Third"
+  ],
+  [
+    "ScheduleInterface",
+    "Thursday"
+  ],
+  [
+    "ScheduleInterface",
+    "Tuesday"
+  ],
+  [
+    "ScheduleInterface",
+    "Wednesday"
+  ],
+  [
+    "ScheduleInterface",
+    "Weekly every {n} week(s) at {time}"
+  ],
+  [
+    "SettingInterface",
+    "Choose which page to show after launch"
+  ],
+  [
+    "SettingInterface",
+    "Clear home cover image"
+  ],
+  [
+    "SettingInterface",
+    "Draw recognition hit boxes on the monitoring preview during tasks. This feature consumes significant system resources."
+  ],
+  [
+    "SettingInterface",
+    "Failed to read GitHub token, please save it again."
+  ],
+  [
+    "SettingInterface",
+    "Failed to save GitHub token: {}."
+  ],
+  [
+    "SettingInterface",
+    "Failed to update"
+  ],
+  [
+    "SettingInterface",
+    "Home"
+  ],
+  [
+    "SettingInterface",
+    "Home Cover Image"
+  ],
+  [
+    "SettingInterface",
+    "Initial Page"
+  ],
+  [
+    "SettingInterface",
+    "Last visited"
+  ],
+  [
+    "SettingInterface",
+    "Monitor"
+  ],
+  [
+    "SettingInterface",
+    "OneBot"
+  ],
+  [
+    "SettingInterface",
+    "OneBot Notification Disabled"
+  ],
+  [
+    "SettingInterface",
+    "OneBot Notification Enabled"
+  ],
+  [
+    "SettingInterface",
+    "Recognition ROI overlay"
+  ],
+  [
+    "SettingInterface",
+    "Restore the default task panel widths"
+  ],
+  [
+    "SettingInterface",
+    "Schedule"
+  ],
+  [
+    "SettingInterface",
+    "Select an image as home cover"
+  ],
+  [
+    "SettingInterface",
+    "Select home cover image"
+  ],
+  [
+    "SettingInterface",
+    "Setting"
+  ],
+  [
+    "SettingInterface",
+    "Task"
+  ],
+  [
+    "SettingInterface",
+    "Task panel layout"
+  ],
+  [
+    "SettingInterface",
+    "Webhook"
+  ],
+  [
+    "SettingInterface",
+    "Webhook Notification Disabled"
+  ],
+  [
+    "SettingInterface",
+    "Webhook Notification Enabled"
+  ],
+  [
+    "SettingInterface",
+    "When enabled and a controller is available, supported channels receive a screenshot; unsupported channels send the message body only"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "After Time"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "Always"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "Condition Type"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "Cron"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "Cron Expression"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "Day of Month"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "Enabled: run once per period. Disabled: match the 24-hour window after the refresh time."
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "Execution Quota"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "Execution Type"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "External Notify"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "Notify"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "Run"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "Run Count"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "Run Once Per Period"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "Skip"
+  ],
+  [
+    "SpeedrunConfigWidget",
+    "minute hour day month weekday, e.g. 0 9 * * *"
+  ],
+  [
+    "TaskFlowRunner",
+    "Agent child_exec is missing"
+  ],
+  [
+    "TaskFlowRunner",
+    "Agent configuration is invalid"
+  ],
+  [
+    "TaskFlowRunner",
+    "Agent configuration is missing"
+  ],
+  [
+    "TaskFlowRunner",
+    "Agent configuration list is empty"
+  ],
+  [
+    "TaskFlowRunner",
+    "Agent connection timed out ({}s)"
+  ],
+  [
+    "TaskFlowRunner",
+    "Attached resource loading failed: {}"
+  ],
+  [
+    "TaskFlowRunner",
+    "Auto searching MacOS windows..."
+  ],
+  [
+    "TaskFlowRunner",
+    "Connecting to WlRoots: {socket}"
+  ],
+  [
+    "TaskFlowRunner",
+    "Failed to connect to WlRoots"
+  ],
+  [
+    "TaskFlowRunner",
+    "Failed to start agent process"
+  ],
+  [
+    "TaskFlowRunner",
+    "MacOS controller is only supported on macOS"
+  ],
+  [
+    "TaskFlowRunner",
+    "Pipeline check failed, resource loading aborted."
+  ],
+  [
+    "TaskFlowRunner",
+    "Pipeline check failed: duplicate node \"{}\" in {}"
+  ],
+  [
+    "TaskFlowRunner",
+    "Pipeline check failed: duplicate node \"{}\" in {} (already defined in {})"
+  ],
+  [
+    "TaskFlowRunner",
+    "Pipeline check failed: invalid JSON in {}: {}"
+  ],
+  [
+    "TaskFlowRunner",
+    "Pipeline check failed: {}"
+  ],
+  [
+    "TaskFlowRunner",
+    "Pretask failed"
+  ],
+  [
+    "TaskFlowRunner",
+    "Resource configuration changed. Please run again."
+  ],
+  [
+    "TaskFlowRunner",
+    "Resource hash mismatch, please consider redownloading the resource package."
+  ],
+  [
+    "TaskFlowRunner",
+    "Resource loading failed: {}"
+  ],
+  [
+    "TaskFlowRunner",
+    "Resource run cancelled"
+  ],
+  [
+    "TaskFlowRunner",
+    "Window ID is empty, please configure window connection in settings"
+  ],
+  [
+    "TaskFlowRunner",
+    "WlRoots Wayland socket path is empty, please configure it in settings"
+  ],
+  [
+    "TaskFlowRunner",
+    "WlRoots connected successfully"
+  ],
+  [
+    "TaskFlowRunner",
+    "WlRoots controller is only supported on Linux"
+  ],
+  [
+    "TaskListItem",
+    "PreTask"
+  ],
+  [
+    "Update",
+    "Service is not ready, cannot check for updates"
+  ],
+  [
+    "Update",
+    "Unable to apply the update because bundle \"{name}\" was not found in the configuration.\n\nThe interface.name field may not match the bundle key in multi_config.json. Please verify the bundle settings and try again."
+  ],
+  [
+    "WebhookNoticeType",
+    "Bearer Token (optional):"
+  ],
+  [
+    "WebhookNoticeType",
+    "POSTs JSON with text, HTML, Markdown, and optional base64 image fields. If the endpoint rejects image JSON, MAH retries it as multipart form data. Use for custom endpoints; prefer dedicated channels for Gotify/Lark/etc."
+  ],
+  [
+    "WebhookNoticeType",
+    "Webhook Status:"
+  ],
+  [
+    "WebhookNoticeType",
+    "Webhook URL:"
+  ],
+  [
+    "_HotkeyCaptureButton",
+    "Click to set hotkey"
+  ]
+]
