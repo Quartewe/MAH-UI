@@ -1,4 +1,7 @@
 from typing import Any, Dict, Optional
+from copy import deepcopy
+from app.common.constants import _PRETASK_
+from app.core.utils.pretask import replace_entry_options
 
 from app.core.service.Task_Service import TaskService
 from app.core.Item import CoreSignalBus
@@ -28,7 +31,9 @@ class OptionService:
             self.current_options = task.task_option
             from app.common.constants import _RESOURCE_, _CONTROLLER_, POST_ACTION
 
-            if task.item_id == _RESOURCE_:
+            if task.item_id == _PRETASK_:
+                self.form_structure = self._build_pretask_form_structure()
+            elif task.item_id == _RESOURCE_:
                 self.form_structure = {"type": "resource"}
             elif task.item_id == _CONTROLLER_:
                 self.form_structure = {"type": "controller"}
@@ -42,6 +47,33 @@ class OptionService:
             self.signal_bus.options_loaded.emit()
             return True
         return False
+
+    def _build_pretask_form_structure(self):
+        entries = []
+        for index, entry in self.task_service.get_visible_pretasks():
+            interface = {**self.task_service.interface,
+                         "task": [{"name": _PRETASK_, "option": entry.get("option", [])}]}
+            fields = self.get_form_structure_by_task_name(_PRETASK_, interface) or {}
+            entries.append({"index": index, "label": entry.get("label") or entry.get("name") or entry.get("exec") or _PRETASK_,
+                            "description": entry.get("description") or entry.get("doc") or "",
+                            "fields": fields, "options": self.task_service.get_pretask_options(index)})
+        return {"type": "pretask", "entries": entries}
+
+    def update_pretask_options(self, index, options):
+        if self.current_task_id != _PRETASK_ or not isinstance(options, dict):
+            return False
+        if index not in {idx for idx, _entry in self.task_service.get_visible_pretasks()}:
+            return False
+        original = self.task_service.get_task(_PRETASK_)
+        if original is None:
+            return False
+        task = deepcopy(original)
+        task.task_option = replace_entry_options(task.task_option, index, options)
+        if not self.task_service.update_task(task):
+            return False
+        self.current_options = task.task_option
+        self.signal_bus.option_updated.emit(task.task_option)
+        return True
 
     def clear_selection(self) -> None:
         """重置当前选项状态，用于配置切换等场景。"""

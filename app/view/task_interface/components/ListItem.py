@@ -649,6 +649,8 @@ class TaskListItem(BaseListItem):
             return self.tr("Controller")
         elif self.task.item_id == POST_ACTION:
             return self.tr("Post-Action")
+        elif self.task.item_id == "PreTask":
+            return self.tr("PreTask")
         elif self.interface:
             for task in self.interface.get("task", []):
                 if task["name"] == self.task.name:

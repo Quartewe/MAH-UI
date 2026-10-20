@@ -442,6 +442,8 @@ class AddTaskDialog(BaseAddDialog):
             name=name, item_id=TaskItem.generate_id(special),
             is_checked=False if special else bool(definition.get("default_check", True)),
             task_option=deepcopy(self.task_map[name]), is_special=special,
+            task_source=definition.get("task_source", "resource"),
+            builtin_key=definition.get("builtin_key", ""),
         )
 
     def on_confirm(self):

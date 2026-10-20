@@ -2,7 +2,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List
 from PySide6.QtCore import QObject, Signal
-from app.common.constants import  POST_ACTION, _CONTROLLER_, _RESOURCE_
+from app.common.constants import  POST_ACTION, _CONTROLLER_, _RESOURCE_, _PRETASK_
 
 
 # ==================== 信号总线 ====================
@@ -55,9 +55,15 @@ class TaskItem:
     is_special: bool = False  # 标记是否为特殊任务
     is_hidden: bool = False  # 标记任务是否被隐藏（不保存到配置，仅运行时使用）
 
+    task_source: str = "resource"
+    builtin_key: str = ""
+
+    def is_builtin_task(self) -> bool:
+        return self.task_source == "builtin" and bool(self.builtin_key)
+
     def is_base_task(self) -> bool:
         """判断是否为基础任务（资源或完成后操作）"""
-        return self.item_id in ( _CONTROLLER_, _RESOURCE_, POST_ACTION)
+        return self.item_id in (_CONTROLLER_, _RESOURCE_, POST_ACTION, _PRETASK_)
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
@@ -67,6 +73,8 @@ class TaskItem:
             "is_checked": self.is_checked,
             "task_option": self.task_option,
             "is_special": self.is_special,
+            "task_source": self.task_source,
+            "builtin_key": self.builtin_key,
         }
 
     @staticmethod
@@ -115,6 +123,8 @@ class TaskItem:
                     task_option.pop("resource", None)
         
         return cls(
+            task_source=data.get("task_source", "resource"),
+            builtin_key=data.get("builtin_key", ""),
             name=data.get("name", ""),
             item_id=item_id,
             is_checked=data.get("is_checked", False),

@@ -684,6 +684,8 @@ class OptionWidget(QWidget, ResourceSettingMixin, PostActionSettingMixin):
         if hasattr(self, "_clear_global_options"):
             self._clear_global_options()
 
+        self._pretask_forms = []
+        self.option_form_widget.show()
         # 使用新框架清空选项
         self.option_form_widget._clear_options()
 
@@ -775,6 +777,33 @@ class OptionWidget(QWidget, ResourceSettingMixin, PostActionSettingMixin):
         # 更新选项的启用/禁用状态
         self._update_options_enabled()
 
+    def _apply_pretask_forms(self, structure):
+        self._clear_options()
+        self.option_form_widget.hide()
+        self.option_area_card.show()
+        for entry in structure.get("entries", []):
+            label = BodyLabel(str(entry["label"]), self)
+            self.option_page_layout.addWidget(label)
+            if entry.get("description"):
+                description = BodyLabel(str(entry["description"]), self)
+                description.setWordWrap(True)
+                self.option_page_layout.addWidget(description)
+            form = OptionFormWidget()
+            form.build_from_structure(entry["fields"], entry["options"])
+            index = entry["index"]
+            def save(key, _value, form=form, index=index):
+                form.prepare_binding_for_change(key)
+                self.service_coordinator.option.update_pretask_options(index, form.get_options())
+            def connect(item):
+                item.option_changed.connect(save)
+                for child in item.child_options.values():
+                    connect(child)
+            for item in form.option_items.values():
+                connect(item)
+            self._pretask_forms.append(form)
+            self.option_page_layout.addWidget(form)
+        self._update_options_enabled()
+
     def get_current_form_config(self):
         """
         获取当前表单的配置
@@ -845,7 +874,10 @@ class OptionWidget(QWidget, ResourceSettingMixin, PostActionSettingMixin):
             is_controller = form_type == "controller"
             is_post_action = form_type == "post_action"
 
-            if is_resource:
+            if form_type == "pretask":
+                self._option_animator.play(lambda: self._apply_pretask_forms(form_structure))
+                self.set_description("", has_options=True)
+            elif is_resource:
                 # 资源任务 - 只显示资源下拉框
                 self._option_animator.play(
                     lambda: self._apply_resource_settings_with_animation()
@@ -887,9 +919,10 @@ class OptionWidget(QWidget, ResourceSettingMixin, PostActionSettingMixin):
             not (
                 form_structure
                 and form_structure.get("type")
-                in ["resource", "controller", "post_action"]
+                in ["resource", "controller", "post_action", "pretask"]
             )
             and not is_special_task
+            and not (task and task.is_builtin_task())
         )
 
         if not speedrun_visible:
@@ -1090,6 +1123,8 @@ class OptionWidget(QWidget, ResourceSettingMixin, PostActionSettingMixin):
         # 禁用/启用普通任务的选项表单控件
         if hasattr(self, 'option_form_widget'):
             self._set_widget_enabled(self.option_form_widget, enabled)
+        for form in getattr(self, "_pretask_forms", []):
+            self._set_widget_enabled(form, enabled)
         
         # 禁用/启用速通配置控件
         if hasattr(self, 'speedrun_widget'):

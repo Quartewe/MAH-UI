@@ -7,6 +7,7 @@ import jsonc
 from pathlib import Path
 from typing import Dict, Any, Optional, Sequence
 from copy import deepcopy
+from app.core.utils.pretask import normalize_pretasks
 
 from app.common.config import cfg, Language
 from app.utils.logger import logger
@@ -382,6 +383,11 @@ class InterfaceManager:
         按顺序加载每个路径对应的 PI 文件，合并 task、option、preset 和 group。
         路径为相对于 interface 同目录的相对路径。
         """
+        pretasks = normalize_pretasks(self._original_interface.get("pretask"))
+        if pretasks:
+            self._original_interface["pretask"] = pretasks
+        else:
+            self._original_interface.pop("pretask", None)
         import_paths = self._original_interface.get("import")
         if not isinstance(import_paths, list):
             return
@@ -410,6 +416,10 @@ class InterfaceManager:
             except (OSError, UnicodeDecodeError, jsonc.JSONDecodeError) as e:
                 logger.warning(f"加载 import 文件失败 {target}: {e}")
                 continue
+
+            imported_pretasks = normalize_pretasks(imported.get("pretask"))
+            if imported_pretasks:
+                self._original_interface.setdefault("pretask", []).extend(imported_pretasks)
 
             # 合并任务、选项、预设和分组，保留主文件的同名分组定义。
             if isinstance(imported.get("task"), list):

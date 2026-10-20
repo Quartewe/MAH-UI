@@ -145,8 +145,17 @@ def transform_option_tree(data, interface_options, transform):
     def tree(value):
         if not isinstance(value, dict):
             return deepcopy(value)
-        return {key: tree(item) if key in _CONTAINERS else entry(key, item)
-                for key, item in value.items()}
+        result = {}
+        for key, item in value.items():
+            if key == "pretask_entries" and isinstance(item, list):
+                result[key] = [
+                    {**deepcopy(envelope), "options": tree(envelope["options"])}
+                    if isinstance(envelope, dict) and isinstance(envelope.get("options"), dict)
+                    else deepcopy(envelope) for envelope in item
+                ]
+            else:
+                result[key] = tree(item) if key in _CONTAINERS else entry(key, item)
+        return result
 
     return tree(data)
 

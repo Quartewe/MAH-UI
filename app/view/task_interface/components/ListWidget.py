@@ -23,7 +23,7 @@ from app.core.Item import TaskItem, ConfigItem
 from app.view.task_interface.components.ListItem import TaskListItem, ConfigListItem, SpecialTaskListItem
 from app.utils.logger import logger
 from app.common.signal_bus import signalBus
-from app.common.constants import _RESOURCE_, _CONTROLLER_
+from app.common.constants import _RESOURCE_, _CONTROLLER_, _PRETASK_
 
 
 class BaseListWidget(ListWidget):
@@ -230,6 +230,8 @@ class TaskDragListWidget(BaseListWidget):
         should_show_by_resource = self._should_show_by_resource(task)
         should_show_by_controller = self._should_show_by_controller(task)
         capability_show = should_show_by_resource and should_show_by_controller
+        if task.item_id == _PRETASK_:
+            capability_show = capability_show and bool(self.service_coordinator.task.get_visible_pretasks())
         
         # 更新任务的 is_hidden 状态（仅标记，不改变选中状态）
         task.is_hidden = not capability_show

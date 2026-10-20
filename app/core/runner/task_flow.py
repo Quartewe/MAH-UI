@@ -1,5 +1,6 @@
 import asyncio
 import calendar
+import json
 import io
 import os
 import platform
@@ -15,11 +16,17 @@ from typing import Any, Dict
 from PySide6.QtCore import QObject, QTimer, Signal
 from app.common.constants import (
     POST_ACTION,
+    _PRETASK_,
     _CONTROLLER_,
     _RESOURCE_,
 )
 from app.common.signal_bus import signalBus
 from app.common.config import cfg
+from app.common.__version__ import __version__
+from app.core.builtin_tasks import execute_builtin, requires_device, translate_builtin
+from app.core.utils.pi_context import build_pi_environment, resolve_process_executable
+from app.core.utils.option_secret import decrypt_option_tree
+from app.core.runner.pretask_process import run_pretask_process
 
 from maa.toolkit import Toolkit
 from maa.define import (
@@ -256,6 +263,10 @@ class TaskFlowRunner(QObject):
         """若设置中开启「随通知发送截图」且控制器可用，则截屏并返回 PNG 字节，否则返回 None。"""
         if not cfg.get(cfg.notice_send_screenshot):
             return None
+        return await self._capture_screenshot_bytes()
+
+    async def _capture_screenshot_bytes(self) -> bytes | None:
+        """Capture bytes without applying ordinary notification preferences."""
         if not getattr(self, "maafw", None) or not getattr(
             self.maafw, "controller", None
         ):
@@ -459,63 +470,6 @@ class TaskFlowRunner(QObject):
                 await self.stop_task()
                 return
 
-            # 先加载资源，再连接控制器
-            logger.info("开始加载资源...")
-            signalBus.log_output.emit("INFO", self.tr("Starting to load resources..."))
-            if not await self.load_resources(resource_cfg.task_option):
-                logger.error("资源加载失败")
-                return
-            if self.need_stop:
-                return
-            logger.info("资源加载完成")
-
-            # 构建默认 override，并在资源加载后完成 agent/custom 初始化
-            self._build_default_pipeline_override(
-                controller_cfg.task_option,
-                resource_cfg.task_option,
-            )
-            if not self._apply_agent_and_custom_components(controller_cfg.task_option):
-                await self.stop_task()
-                return
-            # 资源加载完成后连接控制器
-            logger.info("开始连接设备...")
-            signalBus.log_output.emit("INFO", self.tr("Starting to connect device..."))
-            self._connect_error_reason = None
-            resource_target = (
-                resource_cfg.task_option.get("resource")
-                if resource_cfg
-                and isinstance(getattr(resource_cfg, "task_option", None), dict)
-                else None
-            )
-            connected = await self.connect_device(
-                controller_cfg.task_option, resource_target=resource_target
-            )
-            if self.need_stop:
-                return
-            if not connected:
-                logger.error("设备连接失败")
-                send_notice(
-                    NoticeTiming.WHEN_CONNECT_FAILED,
-                    self.tr("Device Connection Failed"),
-                    self._connect_error_reason
-                    or self.tr("Failed to connect to the device."),
-                )
-                return
-            signalBus.log_output.emit("INFO", self.tr("Device connected successfully"))
-            logger.info("设备连接成功")
-            image_bytes = await self._get_notice_screenshot_bytes()
-            send_notice(
-                NoticeTiming.WHEN_CONNECT_SUCCESS,
-                self.tr("Device Connected Successfully"),
-                self.tr("Device has been connected successfully."),
-                image_bytes=image_bytes,
-            )
-            start_time = _time.time()
-            await self.maafw.screencap_test()
-            end_time = _time.time()
-            signalBus.callback.emit(
-                {"name": "speed_test", "details": end_time - start_time}
-            )
             tasks_to_run = self._collect_tasks_to_run(
                 task_id=task_id,
                 effective_start_task_id=effective_start_task_id,
@@ -523,6 +477,68 @@ class TaskFlowRunner(QObject):
             )
             if not tasks_to_run:
                 return
+            self.maafw.project_dir = Path(self.bundle_path).resolve()
+            self.maafw.pi_environment = self._pi_environment()
+            if not await self._execute_pretasks():
+                return
+            if any(requires_device(task) for task in tasks_to_run):
+                # 先加载资源，再连接控制器
+                logger.info("开始加载资源...")
+                signalBus.log_output.emit("INFO", self.tr("Starting to load resources..."))
+                if not await self.load_resources(resource_cfg.task_option):
+                    logger.error("资源加载失败")
+                    return
+                if self.need_stop:
+                    return
+                logger.info("资源加载完成")
+
+                # 构建默认 override，并在资源加载后完成 agent/custom 初始化
+                self._build_default_pipeline_override(
+                    controller_cfg.task_option,
+                    resource_cfg.task_option,
+                )
+                if not self._apply_agent_and_custom_components(controller_cfg.task_option):
+                    await self.stop_task()
+                    return
+                # 资源加载完成后连接控制器
+                logger.info("开始连接设备...")
+                signalBus.log_output.emit("INFO", self.tr("Starting to connect device..."))
+                self._connect_error_reason = None
+                resource_target = (
+                    resource_cfg.task_option.get("resource")
+                    if resource_cfg
+                    and isinstance(getattr(resource_cfg, "task_option", None), dict)
+                    else None
+                )
+                connected = await self.connect_device(
+                    controller_cfg.task_option, resource_target=resource_target
+                )
+                if self.need_stop:
+                    return
+                if not connected:
+                    logger.error("设备连接失败")
+                    send_notice(
+                        NoticeTiming.WHEN_CONNECT_FAILED,
+                        self.tr("Device Connection Failed"),
+                        self._connect_error_reason
+                        or self.tr("Failed to connect to the device."),
+                    )
+                    return
+                signalBus.log_output.emit("INFO", self.tr("Device connected successfully"))
+                logger.info("设备连接成功")
+                image_bytes = await self._get_notice_screenshot_bytes()
+                send_notice(
+                    NoticeTiming.WHEN_CONNECT_SUCCESS,
+                    self.tr("Device Connected Successfully"),
+                    self.tr("Device has been connected successfully."),
+                    image_bytes=image_bytes,
+                )
+                start_time = _time.time()
+                await self.maafw.screencap_test()
+                end_time = _time.time()
+                signalBus.callback.emit(
+                    {"name": "speed_test", "details": end_time - start_time}
+                )
             if is_single_task_mode:
                 logger.debug(f"开始执行单个任务: {task_id}")
             self._tasks_started = True
@@ -761,8 +777,8 @@ class TaskFlowRunner(QObject):
             if not task_id:
                 return tasks
             task = self.task_service.get_task(task_id)
-            if not task:
-                logger.error(f"任务 ID '{task_id}' 不存在")
+            if not task or task.is_base_task():
+                logger.error(f"任务 ID '{task_id}' 不存在或为基础任务")
                 return tasks
             # 执行层只关心“任务是否被禁用”，不展开禁用原因
             if self._is_task_disabled(task):
@@ -780,7 +796,7 @@ class TaskFlowRunner(QObject):
                 else:
                     continue
 
-            if task.name in [_CONTROLLER_, _RESOURCE_, POST_ACTION]:
+            if task.is_base_task():
                 continue
 
             if not task.is_checked or task.is_special:
@@ -792,6 +808,81 @@ class TaskFlowRunner(QObject):
             tasks.append(task)
 
         return tasks
+
+    def _pi_environment(self):
+        from maa.library import Library
+        controller = self.task_service.get_task(_CONTROLLER_)
+        resource = self.task_service.get_task(_RESOURCE_)
+        return build_pi_environment(
+            self.task_service.resource_interface,
+            controller.task_option if controller else {},
+            resource.task_option if resource else {},
+            client_version=__version__,
+            language=self.task_service.builtin_language,
+            maafw_version=Library.version(),
+        )
+
+    async def _execute_pretasks(self):
+        task = self.task_service.get_task(_PRETASK_)
+        if not task or not task.is_checked:
+            return True
+        project_dir = Path(self.bundle_path).resolve()
+        environment = {**os.environ, **self._pi_environment()}
+        for index, entry in self.task_service.get_visible_pretasks():
+            executable = str(entry.get("exec") or "").strip()
+            if not executable:
+                continue
+            args = entry.get("args", [])
+            args = [str(arg).replace("{PROJECT_DIR}", str(project_dir)) for arg in args] if isinstance(args, list) else []
+            options = self.task_service.get_pretask_options(index)
+            if options:
+                runtime_options = decrypt_option_tree(options, self.task_service.interface.get("option", {}))
+                args.append(json.dumps(runtime_options, ensure_ascii=False, separators=(",", ":")))
+            command = [resolve_process_executable(executable, project_dir, relative_to_project=True), *args]
+            if not await self._run_owned_process(command, cwd=project_dir, env=environment,
+                                             is_stopping=lambda: self.need_stop,
+                                             log=signalBus.log_output.emit):
+                signalBus.log_output.emit("ERROR", self.tr("Pretask failed"))
+                return False
+        return not self.need_stop
+
+    async def _builtin_sleep(self, seconds):
+        deadline = asyncio.get_running_loop().time() + seconds
+        while not self.need_stop:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return True
+            await asyncio.sleep(min(remaining, 0.1))
+        return False
+
+    async def _builtin_start_process(self, executable, args, wait):
+        if self.need_stop:
+            return None
+        project_dir = Path(self.bundle_path).resolve()
+        executable = resolve_process_executable(executable, project_dir)
+        args = [arg.replace("{PROJECT_DIR}", str(project_dir)) for arg in args]
+        if wait:
+            success = await self._run_owned_process(
+                [executable, *args], cwd=project_dir,
+                env={**os.environ, **self._pi_environment()},
+                is_stopping=lambda: self.need_stop, log=signalBus.log_output.emit)
+            return 0 if success else 1
+        # Non-waiting launch is an explicit user task; its lifetime is independent.
+        self._start_process(executable, args or None)
+        return None
+
+    async def _builtin_sound(self):
+        from PySide6.QtWidgets import QApplication
+        QApplication.beep()
+
+    async def _run_owned_process(self, command, **kwargs):
+        pending = asyncio.create_task(run_pretask_process(command, **kwargs))
+        self._owned_process_future = pending
+        try:
+            return await pending
+        finally:
+            if getattr(self, "_owned_process_future", None) is pending:
+                self._owned_process_future = None
 
     def _translate_log_level(self, level: str) -> str:
         """翻译日志级别"""
@@ -990,6 +1081,8 @@ class TaskFlowRunner(QObject):
 
     def _apply_agent_and_custom_components(self, controller_option: dict | None = None) -> bool:
         """按当前 interface 应用 agent 配置并加载 custom 组件。"""
+        self.maafw.project_dir = Path(self.bundle_path).resolve()
+        self.maafw.pi_environment = self._pi_environment()
         agent_config = self.task_service.interface.get("agent", None)
         self.maafw.agent_data_raw = agent_config if agent_config else None
         self.maafw.agent_connection_timeout_seconds = MaaFW._coerce_timeout_seconds(
@@ -1587,6 +1680,19 @@ class TaskFlowRunner(QObject):
             return "skipped"
         elif not task.is_checked:
             return "skipped"
+        if task.is_builtin_task():
+            return await execute_builtin(
+                task.builtin_key, task.task_option,
+                is_stopping=lambda: self.need_stop,
+                tr=lambda value: translate_builtin(value, self.task_service.builtin_language),
+                log=signalBus.log_output.emit,
+                sleep=self._builtin_sleep,
+                start_process=self._builtin_start_process,
+                play_system_sound=self._builtin_sound,
+                notify_system=signalBus.focus_notification.emit,
+                notify_external=send_all_enabled_channels,
+                capture_screenshot=self._capture_screenshot_bytes,
+            )
         speedrun_cfg = self._resolve_speedrun_config(task)
         # 仅依据任务自身的速通开关，不再依赖全局 speedrun_mode；单任务执行可跳过校验
         if (not skip_speedrun) and speedrun_cfg and speedrun_cfg.get("enabled", False):
@@ -1673,6 +1779,9 @@ class TaskFlowRunner(QObject):
 
     async def _stop_runtime(self, *, post_stop: bool, manual: bool = False):
         self._stop_task_timeout()
+        pending = getattr(self, "_owned_process_future", None)
+        if pending is not None:
+            await asyncio.shield(asyncio.gather(pending, return_exceptions=True))
         if self.fs_signal_bus:
             signalBus.log_output.emit("INFO", self.tr("Stopping task..."))
         try:

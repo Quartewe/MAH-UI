@@ -15,4 +15,5 @@ _CONTROLLER_ = "Controller"
 _RESOURCE_ = "Resource"
 
 # 完成后操作任务的固定 ID
+_PRETASK_ = "PreTask"
 POST_ACTION = "Post-Action"

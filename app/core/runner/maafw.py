@@ -346,6 +346,8 @@ class MaaFW(QObject):
         self.agent_output_thread = None
 
         self.agent_data_raw = None
+        self.project_dir = Path.cwd()
+        self.pi_environment = {}
         self.agent_connection_timeout_seconds: int | None = None
         self._last_agent_connect_timeout_seconds: int | None = None
         # 控制是否需要向 UI 报告自定义对象注册情况
@@ -836,7 +838,9 @@ class MaaFW(QObject):
             socket_id = "maafw_socket_id"
         socket_id = str(socket_id)
         child_args = agent_data.get("child_args", [])
-        project_dir = Path.cwd()
+        from app.core.utils.pi_context import resolve_process_executable
+        project_dir = Path(self.project_dir).resolve()
+        child_exec = resolve_process_executable(child_exec, project_dir)
         child_args = [
             arg.replace("{PROJECT_DIR}", str(project_dir)) for arg in child_args
         ]
@@ -861,12 +865,13 @@ class MaaFW(QObject):
             encoding = "utf-8" if is_packed else "gbk"
 
         runtime_env = os.environ.copy()
+        runtime_env.update(self.pi_environment)
         if is_python_exec:
             runtime_env["PYTHONUNBUFFERED"] = "1"
             runtime_env["PYTHONIOENCODING"] = "utf-8"
             runtime_env["PYTHONUTF8"] = "1"
 
-        internal_dir = project_dir / "_internal"
+        internal_dir = Path.cwd() / "_internal"
         if internal_dir.exists():
             internal_str = str(internal_dir)
 
@@ -898,6 +903,7 @@ class MaaFW(QObject):
             "errors": "replace",
             "bufsize": 1,
             "env": runtime_env,
+            "cwd": str(project_dir),
         }
 
         if os.name == "nt":

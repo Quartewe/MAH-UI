@@ -5,7 +5,10 @@ from typing import Any, Dict, List, Optional
 from app.utils.logger import logger
 from app.core.service.Config_Service import ConfigService
 from app.core.Item import TaskItem, CoreSignalBus
-from app.common.constants import _RESOURCE_, _CONTROLLER_, POST_ACTION
+from app.common.constants import _RESOURCE_, _CONTROLLER_, POST_ACTION, _PRETASK_
+from app.core.builtin_tasks import extend_interface, definition_for
+from app.core.utils.pretask import normalize_pretasks, visible_pretasks, entry_options
+from app.core.utils.pi_context import selected_name
 from app.core.utils.option_secret import encrypt_option_tree, strip_password_fields_from_preset
 from app.core.utils.option_checkbox import clamp_checkbox_selection
 from app.core.utils.hotkey_keycode import resolve_controller_type
@@ -46,7 +49,8 @@ class TaskService:
         self.signal_bus = signal_bus
         self.current_tasks = []
         self.know_task = []
-        self.interface = interface or {}
+        self.resource_interface = interface or {}
+        self.interface = self._build_effective_interface(self.resource_interface)
         self.default_option = {}
         self.on_config_changed(self.config_service.current_config_id)
         # UI 的任务勾选切换事件现在通过 ServiceCoordinator.modify_task 路径处理
@@ -56,6 +60,8 @@ class TaskService:
         if config_id:
             config = self.config_service.get_config(config_id)
             if config:
+                if self._ensure_pretask_task(config):
+                    self.config_service.update_config(config.item_id, config)
                 self.current_tasks = config.tasks
                 self.know_task = config.know_task
                 self.default_option = self.gen_default_option()
@@ -66,12 +72,58 @@ class TaskService:
                 self.signal_bus.tasks_loaded.emit(self.current_tasks)
                 self._check_know_task()
 
+    def _build_effective_interface(self, interface):
+        from app.core.service.interface_manager import InterfaceManager
+        self.builtin_language = InterfaceManager()._current_language or "zh_cn"
+        return extend_interface(interface, self.builtin_language)
+
+    def _ensure_pretask_task(self, config):
+        entries = normalize_pretasks(self.interface.get("pretask"))
+        if not entries:
+            return False
+        task = next((task for task in config.tasks if task.item_id == _PRETASK_), None)
+        changed = task is None
+        if task is None:
+            task = TaskItem(_PRETASK_, _PRETASK_, True, {"pretask_entries": []})
+            config.tasks.insert(0, task)
+        saved = task.task_option.setdefault("pretask_entries", [])
+        if not isinstance(saved, list):
+            saved = task.task_option["pretask_entries"] = []
+            changed = True
+        while len(saved) < len(entries):
+            entry = entries[len(saved)]
+            defaults = self.gen_single_task_default_option({"name": _PRETASK_, "option": entry.get("option", [])})
+            saved.append({"options": defaults})
+            changed = True
+        return changed
+
+    def get_visible_pretasks(self):
+        controller = self.get_task(_CONTROLLER_)
+        resource = self.get_task(_RESOURCE_)
+        return visible_pretasks(self.interface,
+                                selected_name(controller.task_option if controller else {}, "controller_type"),
+                                selected_name(resource.task_option if resource else {}, "resource"))
+
+    def get_pretask_options(self, index):
+        entries = normalize_pretasks(self.interface.get("pretask"))
+        if not 0 <= index < len(entries):
+            return {}
+        task = self.get_task(_PRETASK_)
+        saved = entry_options(task.task_option if task else {}, index)
+        result = self.gen_single_task_default_option({"name": _PRETASK_, "option": entries[index].get("option", [])})
+        result.update(saved)
+        for source, target in iter_binding_sources(self.interface.get("option", {}), logger=None):
+            if target in saved and source not in saved:
+                result.pop(source, None)
+        return result
+
     def _check_know_task(self) -> bool:
         unknown_tasks: list[str] = []
         if not self.interface:
             raise ValueError("Interface not loaded")
 
-        interface_tasks = [t.get("name") for t in self.interface.get("task", [])]
+        interface_tasks = [t.get("name") for t in self.interface.get("task", [])
+                           if t.get("task_source") != "builtin"]
         interface_tasks = [t for t in interface_tasks if isinstance(t, str) and t]
 
         # 当前配置中已存在的任务名（用于幂等：防止重复插入同名任务）
@@ -127,6 +179,8 @@ class TaskService:
             is_checked=bool(definition.get("default_check", False) if enabled is None else enabled),
             task_option=self.gen_single_task_default_option(definition),
             is_special=special,
+            task_source=definition.get("task_source", "resource"),
+            builtin_key=definition.get("builtin_key", ""),
         )
 
     def _save_task_list(self, config) -> bool:
@@ -164,10 +218,14 @@ class TaskService:
         if not config:
             return False
         config = deepcopy(config)
+        self._ensure_pretask_task(config)
         definitions = self._interface_tasks_by_name()
         self.default_option = self.gen_default_option()
         incoming = []
-        rows = preset_rows if preset_rows is not None else [{"name": name} for name in definitions]
+        rows = preset_rows if preset_rows is not None else [
+            {"name": name} for name, definition in definitions.items()
+            if definition.get("task_source") != "builtin"
+        ]
         for row in rows:
             if not isinstance(row, dict) or not isinstance(row.get("name"), str) or row["name"] not in definitions:
                 continue
@@ -422,7 +480,12 @@ class TaskService:
         logger.info("重新加载 interface 数据...")
         if not interface:
             raise ValueError("Interface not loaded")
-        self.interface = interface
+        self.resource_interface = interface
+        self.interface = self._build_effective_interface(interface)
+        config = self.config_service.get_config(self.config_service.current_config_id)
+        if config and self._ensure_pretask_task(config):
+            self.config_service.update_config(config.item_id, config)
+            self.current_tasks = config.tasks
 
         # 重新生成默认选项
         self.default_option = self.gen_default_option()
@@ -483,7 +546,7 @@ class TaskService:
                 if not isinstance(t, TaskItem):
                     continue
                 if t.is_base_task():
-                    t.is_hidden = False
+                    t.is_hidden = t.item_id == _PRETASK_ and not self.get_visible_pretasks()
                     continue
                 td = task_def_map.get(t.name)
                 if not td:
@@ -530,8 +593,8 @@ class TaskService:
         注意：基础任务（Controller, Resource, Post-Action）不需要 speedrun_config
         """
         # 基础任务不需要 speedrun_config
-        if task.is_base_task():
-            # 如果基础任务中有 speedrun_config，删除它
+        if task.is_base_task() or task.is_builtin_task():
+            # 基础任务和内置任务不参与速通配额。，删除它
             if isinstance(task.task_option, dict) and "_speedrun_config" in task.task_option:
                 del task.task_option["_speedrun_config"]
                 if persist:
@@ -579,6 +642,8 @@ class TaskService:
                     is_checked=default_check,
                     task_option=task_default_option,
                     is_special=task_is_special,
+                    task_source=task.get("task_source", "resource"),
+                    builtin_key=task.get("builtin_key", ""),
                 )
                 self.update_task(new_task)
                 return True
@@ -599,7 +664,7 @@ class TaskService:
         incoming = deepcopy(tasks)
         post_index = next((i for i, task in enumerate(config.tasks) if task.item_id == POST_ACTION), len(config.tasks))
         first_regular = max((i + 1 for i, task in enumerate(config.tasks)
-                             if task.item_id in (_CONTROLLER_, _RESOURCE_)), default=0)
+                             if task.item_id in (_CONTROLLER_, _RESOURCE_, _PRETASK_)), default=0)
         insert_at = post_index if idx < 0 else min(max(idx, first_regular), post_index)
         config.tasks[insert_at:insert_at] = incoming
         return incoming if self._save_task_list(config) else []
@@ -815,8 +880,8 @@ class TaskService:
         # 但基础任务的名称可能不同，所以我们需要通过其他方式判断
         # 实际上，基础任务不会在 interface 的 task 列表中，所以这里不需要特殊处理
         # 但为了安全，我们检查 task_name 是否可能是基础任务
-        is_base_task_name = task_name in ["Controller", "Resource", "Post-Action", "Pre-Configuration"]
-        if not is_base_task_name:
+        is_base_task_name = task_name in ["Controller", "Resource", "Post-Action", "Pre-Configuration", _PRETASK_]
+        if not is_base_task_name and task.get("task_source") != "builtin":
             task_default_option["_speedrun_config"] = self.build_speedrun_config(task_name)
 
         return encrypt_option_tree(task_default_option, interface_options)
@@ -1064,6 +1129,9 @@ class TaskService:
         if not self.interface:
             logger.error("Interface 未加载")
             return None
+
+        if task.is_builtin_task():
+            return {"builtin_key": task.builtin_key} if definition_for(task.builtin_key) else None
 
         # 从 interface 中查找任务的 entry
         entry = None

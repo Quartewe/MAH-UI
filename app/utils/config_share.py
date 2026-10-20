@@ -188,7 +188,8 @@ def validate_share_for_import(payload, *, target_bundle, target_resource_version
 
 
 def validate_tasks(payload: ConfigSharePayload, interface: dict) -> None:
-    known = {task["name"] for task in interface.get("task", [])}
+    known = {task["name"] for task in interface.get("task", [])
+             if task.get("task_source", "resource") == "resource" and not task.get("builtin_key")}
     problems = []
     for task in payload.tasks:
         if not isinstance(task.get("is_checked", True), bool) or not isinstance(task.get("task_option", {}), dict):
