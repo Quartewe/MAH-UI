@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, time
 import calendar
 from pathlib import Path
@@ -66,6 +66,9 @@ class ScheduleEntry:
     force_start: bool
     enabled: bool
     created_at: datetime
+    run_elevated: bool = False
+    reuse_existing: bool = True
+    sync_error: str = ""
     last_run: Optional[datetime] = None
     next_run: Optional[datetime] = None
 
@@ -77,6 +80,9 @@ class ScheduleEntry:
             "schedule_type": self.schedule_type,
             "params": self.params,
             "force_start": self.force_start,
+            "run_elevated": self.run_elevated,
+            "reuse_existing": self.reuse_existing,
+            "sync_error": self.sync_error,
             "enabled": self.enabled,
             "created_at": self.created_at.isoformat(),
             "last_run": self.last_run.isoformat() if self.last_run else None,
@@ -92,6 +98,9 @@ class ScheduleEntry:
             schedule_type=payload.get("schedule_type", SCHEDULE_SINGLE),
             params=payload.get("params", {}),
             force_start=bool(payload.get("force_start", False)),
+            run_elevated=bool(payload.get("run_elevated", False)),
+            reuse_existing=bool(payload.get("reuse_existing", True)),
+            sync_error=str(payload.get("sync_error", "")),
             enabled=bool(payload.get("enabled", True)),
             created_at=_parse_iso(payload.get("created_at")) or datetime.now(),
             last_run=_parse_iso(payload.get("last_run")),
@@ -215,7 +224,7 @@ class ScheduleEntry:
             month_days = []
             if isinstance(month_day, int):
                 month_days = [month_day]
-            elif month_day is None:
+            elif month_day is None and ordinal is None:
                 month_days = [start_at.day]
             return self._find_next_monthly_candidate(
                 now,
@@ -312,134 +321,190 @@ class ScheduleEntry:
         return None
 
 
+
 class ScheduleService(QObject):
     schedules_changed = Signal(list)
 
     def __init__(self, service_coordinator: "ServiceCoordinator", storage_path: Path):
         super().__init__()
+        from .system_scheduler import create_system_scheduler
         self.service_coordinator = service_coordinator
         self.storage_path = storage_path
+        self.backend = create_system_scheduler()
+        self.dispatcher = None
+        self.last_error = ""
+        self._storage_valid = True
+        self._closed = False
+        self._stop_generation = 0
         self._schedules: List[ScheduleEntry] = []
         self._pending_queue: Deque[ScheduleEntry] = deque()
-        self._current_task: Optional[asyncio.Task] = None
-        self._scheduler_task: Optional[asyncio.Task] = None
+        self._current_task = None
+        self._queue_task = None
+        self._force_task = None
+        self._scheduler_task = None
         self._check_interval = 15
         self._ensure_storage()
         self._load_schedules()
 
-    def _ensure_storage(self) -> None:
+    @property
+    def busy(self):
+        return bool(self._pending_queue) or any(
+            task is not None and not task.done()
+            for task in (self._current_task, self._force_task)
+        )
+
+    def _ensure_storage(self):
         self.storage_path.parent.mkdir(parents=True, exist_ok=True)
         if not self.storage_path.exists():
             self.storage_path.write_text("[]", encoding="utf-8")
 
-    def _load_schedules(self) -> None:
+    def _load_schedules(self):
         try:
-            with open(self.storage_path, "r", encoding="utf-8") as handle:
+            with self.storage_path.open("r", encoding="utf-8") as handle:
                 payload = jsonc.load(handle)
+            if not isinstance(payload, list):
+                raise ValueError("Expected a schedule list")
+            entries = [ScheduleEntry.from_dict(raw) for raw in payload]
+            if len({e.entry_id for e in entries}) != len(entries):
+                raise ValueError("Duplicate schedule identifier")
+            for entry in entries:
+                if entry.schedule_type == SCHEDULE_SINGLE:
+                    # Loading a cold-started task must not consume its occurrence.
+                    entry.next_run = _parse_iso(entry.params.get("run_at")) if entry.enabled else None
+                elif entry.next_run is None:
+                    entry.next_run = entry.compute_next_run(datetime.now() - timedelta(minutes=1))
+            self._schedules = entries
+            self._sort_schedules()
         except Exception as exc:
-            logger.warning("无法加载计划任务文件: %s", exc)
-            return
-        if not isinstance(payload, list):
-            logger.warning(
-                "计划任务文件结构异常: 期望列表, 得到 %s", type(payload).__name__
-            )
-            return
-        entries: List[ScheduleEntry] = []
-        for raw in payload:
-            try:
-                entry = ScheduleEntry.from_dict(raw)
-                entry.next_run = entry.compute_next_run()
-                if entry.schedule_type == SCHEDULE_SINGLE and entry.next_run is None:
-                    entry.enabled = False
-                entries.append(entry)
-            except Exception as exc:
-                logger.exception("反序列化计划任务失败: %s", exc)
-        self._schedules = entries
-        self._sort_schedules()
-        self._persist()
+            self._storage_valid = False
+            self.last_error = str(exc)
+            logger.exception("无法加载计划任务文件: %s", exc)
         self._notify_schedules_changed()
 
-    def _persist(self) -> None:
+    def _persist(self) -> bool:
+        if not self._storage_valid:
+            return self._error("Schedule storage could not be loaded")
+        temporary = self.storage_path.with_suffix(self.storage_path.suffix + ".tmp")
         try:
-            with open(self.storage_path, "w", encoding="utf-8") as handle:
-                jsonc.dump(
-                    [entry.to_dict() for entry in self._schedules],
-                    handle,
-                    indent=4,
-                    ensure_ascii=False,
-                )
+            with temporary.open("w", encoding="utf-8") as handle:
+                jsonc.dump([entry.to_dict() for entry in self._schedules], handle, indent=4, ensure_ascii=False)
+            temporary.replace(self.storage_path)
+            return True
         except Exception as exc:
-            logger.exception("计划任务保存失败: %s", exc)
+            return self._error(str(exc))
 
-    def _notify_schedules_changed(self) -> None:
+    def _error(self, message):
+        self.last_error = message
+        logger.warning("计划任务: %s", message)
+        signalBus.info_bar_requested.emit("ERROR", message)
+        return False
+
+    def _install(self, entry):
+        try:
+            success = self.backend.install(entry)
+        except Exception as exc:
+            entry.sync_error = str(exc)
+            return self._error(entry.sync_error)
+        entry.sync_error = "" if success else "System schedule synchronization failed"
+        return success or self._error(entry.sync_error)
+
+    def retry_system_sync(self):
+        """Reinstall only known JSON entries. Never enumerate or prune OS jobs."""
+        if not self._storage_valid or self._closed:
+            return False
+        results = [self._install(entry) for entry in self._schedules]
+        saved = self._persist()
+        self._notify_schedules_changed()
+        return all(results) and saved
+
+    def _notify_schedules_changed(self):
         self.schedules_changed.emit(self.get_schedules())
 
-    def get_schedules(self) -> List[ScheduleEntry]:
+    def get_schedules(self):
         return list(self._schedules)
 
-    def find_schedule(self, entry_id: str) -> Optional[ScheduleEntry]:
-        for entry in self._schedules:
-            if entry.entry_id == entry_id:
-                return entry
-        return None
+    def find_schedule(self, entry_id):
+        return next((entry for entry in self._schedules if entry.entry_id == entry_id), None)
 
-    def add_schedule(self, entry: ScheduleEntry) -> bool:
-        entry.next_run = entry.compute_next_run()
-        if entry.next_run is None and entry.schedule_type != SCHEDULE_SINGLE:
-            logger.warning("无法为计划任务生成下一次执行时间: %s", entry.describe())
+    def add_schedule(self, entry):
+        from .system_scheduler.base import validate_entry_id
+        if not self._storage_valid or self._closed or self.find_schedule(entry.entry_id):
+            return False
+        try:
+            validate_entry_id(entry.entry_id)
+            entry.next_run = entry.compute_next_run()
+        except (ValueError, TypeError) as exc:
+            return self._error(str(exc))
+        if entry.next_run is None:
+            return self._error("Schedule has no future occurrence")
+        if not self._install(entry):
             return False
         self._schedules.append(entry)
+        if not self._persist():
+            self._schedules.remove(entry)
+            if not self.backend.remove(entry.entry_id):
+                self._error("Saving failed; removing the newly installed OS trigger also failed")
+            return False
         self._sort_schedules()
-        self._persist()
         self._notify_schedules_changed()
-        self._log_info(f"计划任务：{entry.name} ({entry.describe()}) 已添加")
         return True
 
-    def remove_schedule(self, entry_id: str) -> bool:
+    def remove_schedule(self, entry_id):
         entry = self.find_schedule(entry_id)
-        if not entry:
+        if entry is None or not self._storage_valid or self._closed:
             return False
-        self._schedules.remove(entry)
-        self._sort_schedules()
         try:
-            self._pending_queue.remove(entry)
-        except ValueError:
-            pass
-        self._persist()
-        self._notify_schedules_changed()
-        self._log_info(f"计划任务：{entry.name} ({entry.describe()}) 已删除")
-        return True
-
-    def set_schedule_enabled(self, entry_id: str, enabled: bool) -> bool:
-        entry = self.find_schedule(entry_id)
-        if not entry:
+            if not self.backend.remove(entry_id):
+                return self._error("System schedule removal failed")
+        except Exception as exc:
+            return self._error(str(exc))
+        self._schedules.remove(entry)
+        if not self._persist():
+            self._schedules.append(entry)
+            self._install(entry)
             return False
-        entry.enabled = enabled
-        if enabled and not entry.next_run:
-            entry.next_run = entry.compute_next_run()
+        self._pending_queue = deque(item for item in self._pending_queue if item.entry_id != entry_id)
         self._sort_schedules()
-        self._persist()
         self._notify_schedules_changed()
-        self._log_info(
-            f"计划任务：{entry.name} ({entry.describe()}) {'已启用' if enabled else '已禁用'}"
-        )
         return True
 
-    def _sort_schedules(self) -> None:
+    def set_schedule_enabled(self, entry_id, enabled):
+        entry = self.find_schedule(entry_id)
+        if entry is None or not self._storage_valid or self._closed:
+            return False
+        proposed = replace(entry, enabled=enabled)
+        if enabled:
+            proposed.next_run = proposed.compute_next_run()
+            if proposed.next_run is None:
+                return self._error("Schedule has no future occurrence")
+        if not self._install(proposed):
+            return False
+        old = replace(entry)
+        entry.__dict__.update(proposed.__dict__)
+        if not self._persist():
+            entry.__dict__.update(old.__dict__)
+            self._install(entry)
+            return False
+        if not enabled:
+            self._pending_queue = deque(item for item in self._pending_queue if item.entry_id != entry_id)
+        self._sort_schedules()
+        self._notify_schedules_changed()
+        return True
+
+    def _sort_schedules(self):
         self._schedules.sort(key=lambda entry: (entry.next_run is None, entry.next_run))
 
-    def start(self) -> None:
-        if self._scheduler_task and not self._scheduler_task.done():
+    def start(self):
+        if self._closed:
             return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            logger.info("事件循环尚未就绪，稍后再启动计划任务调度器")
+        if self.backend.is_supported:
+            self.retry_system_sync()
             return
-        self._scheduler_task = loop.create_task(self._scheduler_loop())
+        if self._scheduler_task is None or self._scheduler_task.done():
+            self._scheduler_task = asyncio.get_running_loop().create_task(self._scheduler_loop())
 
-    async def _scheduler_loop(self) -> None:
-        while True:
+    async def _scheduler_loop(self):
+        while not self._closed:
             try:
                 await self._check_due_entries()
                 await asyncio.sleep(self._check_interval)
@@ -449,99 +514,155 @@ class ScheduleService(QObject):
                 logger.exception("计划任务调度异常: %s", exc)
                 await asyncio.sleep(self._check_interval)
 
-    async def _check_due_entries(self) -> None:
+    async def _check_due_entries(self):
         now = datetime.now().replace(second=0, microsecond=0)
-        due = [
-            entry
-            for entry in self._schedules
-            if entry.enabled and entry.next_run and entry.next_run <= now
-        ]
-        for entry in due:
-            await self._trigger_entry(entry, now)
+        for entry in self._schedules:
+            if entry.enabled and entry.next_run and entry.next_run <= now:
+                await self._trigger_entry(entry, now)
 
-    async def _trigger_entry(self, entry: ScheduleEntry, now: datetime) -> None:
-        self._log_info(f"计划任务：{entry.name} ({entry.describe()}) 触发")
+    def submit_system_trigger(self, entry_id, triggered_at=None):
+        self.last_error = ""
+        entry = self.find_schedule(entry_id)
+        if entry is None or not entry.enabled or self._closed or not self._storage_valid:
+            return False
+        now = datetime.now().replace(second=0, microsecond=0)
+        occurred = _parse_iso(triggered_at) if triggered_at else now
+        if occurred is None or occurred.tzinfo is not None:
+            return False
+        occurred = occurred.replace(second=0, microsecond=0)
+        if occurred > now or (entry.last_run is not None and entry.last_run >= occurred):
+            return False
+        # Cron is only a trigger superset. Recompute from the original anchor,
+        # not stale next_run, to preserve N-day, N-week, ordinal and year rules.
+        expected = entry.compute_next_run(occurred - timedelta(minutes=1))
+        if expected != occurred:
+            return False
+        return self._accept_entry(entry, occurred)
+
+    def _accept_entry(self, entry, occurred):
+        if self._closed or not entry.enabled or (entry.last_run and entry.last_run >= occurred):
+            return False
+        if self.service_coordinator.config.get_config(entry.config_id) is None:
+            return self._error("Schedule configuration does not exist")
+        old = replace(entry)
+        entry.last_run = occurred
+        entry.next_run = entry.compute_next_run(occurred)
         if entry.schedule_type == SCHEDULE_SINGLE:
             entry.enabled = False
             entry.next_run = None
-        else:
-            entry.next_run = entry.compute_next_run(
-                reference=now + timedelta(seconds=1)
-            )
-        entry.last_run = now
-        self._persist()
-        self._notify_schedules_changed()
+            if not self._install(entry):
+                entry.__dict__.update(old.__dict__)
+                return False
+        if not self._persist():
+            entry.__dict__.update(old.__dict__)
+            if entry.schedule_type == SCHEDULE_SINGLE:
+                self._install(entry)
+            return False
+        # Copy accepted jobs: disabling a one-off must not remove its queued run.
+        queued = replace(entry)
         if entry.force_start:
-            await self._force_start(entry)
+            self._pending_queue.appendleft(queued)
+            if self._force_task is None or self._force_task.done():
+                self._force_task = asyncio.get_running_loop().create_task(self._force_start())
         else:
-            self._pending_queue.append(entry)
-            self._log_info(
-                f"计划任务：{entry.name} 已加入队列，剩余 {len(self._pending_queue)} 个任务"
-            )
-            await self._try_start_next()
+            self._pending_queue.append(queued)
+        self._ensure_queue_worker()
+        self._notify_schedules_changed()
+        return True
 
-    async def _force_start(self, entry: ScheduleEntry) -> None:
-        if self.service_coordinator.run_manager.is_running or (
-            self._current_task and not self._current_task.done()
-        ):
-            await self.service_coordinator.stop_task()
-            try:
-                if self._current_task:
-                    await self._current_task
-            except asyncio.CancelledError:
-                pass
-        self._pending_queue.appendleft(entry)
-        await self._try_start_next()
+    async def _trigger_entry(self, entry, now):
+        return self._accept_entry(entry, now)
 
-    async def _try_start_next(self) -> None:
-        if self._current_task and not self._current_task.done():
+    def _ensure_queue_worker(self):
+        if self._queue_task is None or self._queue_task.done():
+            self._queue_task = asyncio.get_running_loop().create_task(self._drain_queue())
+
+    def prepare_stop(self):
+        # Invalidate a queued execution coroutine before it has entered the runner.
+        self._stop_generation += 1
+
+    async def _force_start(self):
+        if self.dispatcher is not None:
+            await self.dispatcher._stop()
             return
-        if not self._pending_queue:
-            return
-        while self._pending_queue:
-            next_entry = self._pending_queue[0]
-            if (
-                self.service_coordinator.run_manager.is_running
-                and not next_entry.force_start
-            ):
-                await asyncio.sleep(1)
+        self.prepare_stop()
+        coordinator = self.service_coordinator
+        execution = getattr(coordinator.task_runner, "_execution_task", None)
+        scheduled = self._current_task
+        manual = self.dispatcher._run_task if self.dispatcher else None
+        await coordinator.stop_task(manual=True)
+        for active in (execution, scheduled, manual):
+            if active is not None and active is not asyncio.current_task() and not active.done():
+                await asyncio.shield(active)
+
+    def _runner_busy(self):
+        execution = getattr(self.service_coordinator.task_runner, "_execution_task", None)
+        return (self.service_coordinator.run_manager.is_running
+                or (execution is not None and not execution.done())
+                or bool(self.dispatcher and (not self.dispatcher.ready or self.dispatcher.run_reserved)))
+
+    async def _try_start_next(self):
+        self._ensure_queue_worker()
+
+    async def _drain_queue(self):
+        while self._pending_queue and not self._closed:
+            if self._force_task is not None:
+                try:
+                    await asyncio.shield(self._force_task)
+                except Exception as exc:
+                    self._error(str(exc))
+                    self._pending_queue.clear()
+                    return
+                self._force_task = None
+            if self._runner_busy():
+                await asyncio.sleep(0.1)
                 continue
-            next_entry = self._pending_queue.popleft()
-            self._current_task = asyncio.create_task(self._execute_entry(next_entry))
-            return
-
-    async def _execute_entry(self, entry: ScheduleEntry) -> None:
-        signalBus.log_clear_requested.emit()
-        self._log_info(f"计划任务：{entry.name} ({entry.describe()}) 开始执行")
-        original_config = self.service_coordinator.config.current_config_id
-        switched = False
-        if entry.config_id and entry.config_id != original_config:
-            switched = self.service_coordinator.select_config(entry.config_id)
-            if not switched:
-                self._log_info(f"计划任务：目标配置 {entry.config_id} 不存在，跳过")
+            entry = self._pending_queue.popleft()
+            self._current_task = asyncio.create_task(self._execute_entry(entry, self._stop_generation))
+            try:
+                await self._current_task
+            finally:
                 self._current_task = None
-                await self._try_start_next()
-                return
-            signalBus.config_changed.emit(entry.config_id)
-            logger.info(
-                "计划任务：配置切换完成，当前配置 %s",
-                self.service_coordinator.config.current_config_id,
-            )
+
+    async def _execute_entry(self, entry, generation=None):
+        if self._closed or (generation is not None and generation != self._stop_generation):
+            return
+        coordinator = self.service_coordinator
+        original_config = coordinator.config.current_config_id
+        switched = False
         try:
-            await self.service_coordinator.run_tasks_flow()
+            if coordinator.config.get_config(entry.config_id) is None:
+                self._error("Schedule configuration no longer exists")
+                return
+            if entry.config_id != original_config:
+                switched = coordinator.select_config(entry.config_id)
+                if not switched:
+                    return
+                signalBus.config_changed.emit(entry.config_id)
+            signalBus.log_clear_requested.emit()
+            await coordinator.run_tasks_flow()
         except Exception as exc:
             logger.exception("计划任务执行失败: %s", exc)
-            self._log_info(f"计划任务：{entry.name} 执行失败 {exc}")
+            self._error(str(exc))
         finally:
-            if switched and entry.config_id != original_config:
-                self.service_coordinator.select_config(original_config)
-                logger.info(
-                    "计划任务：已经恢复原始配置 %s",
-                    self.service_coordinator.config.current_config_id,
-                )
-            self._current_task = None
-            await self._try_start_next()
+            if switched:
+                coordinator.select_config(original_config)
+                signalBus.config_changed.emit(original_config)
 
-    def _log_info(self, message: str) -> None:
+    def begin_close(self):
+        self._closed = True
+        self._pending_queue.clear()
+
+    async def close(self):
+        self.begin_close()
+        if self._scheduler_task is not None:
+            self._scheduler_task.cancel()
+        # The window's existing close_runtime performs the normal stop first.
+        tasks = [t for t in (self._scheduler_task, self._queue_task, self._force_task)
+                 if t is not None and t is not asyncio.current_task()]
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _log_info(self, message):
         logger.info(message)
         signalBus.info_bar_requested.emit("INFO", message)

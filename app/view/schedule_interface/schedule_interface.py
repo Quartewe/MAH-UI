@@ -189,6 +189,11 @@ class ScheduleInterface(QWidget):
         self.force_checkbox = CheckBox(self.tr("Force start"))
         self.enabled_checkbox = CheckBox(self.tr("Enabled"))
         self.enabled_checkbox.setChecked(True)
+        self.elevated_checkbox = CheckBox(self.tr("Run elevated"))
+        self.reuse_checkbox = CheckBox(self.tr("Reuse existing instance"))
+        self.reuse_checkbox.setChecked(True)
+        control_layout.addWidget(self.elevated_checkbox)
+        control_layout.addWidget(self.reuse_checkbox)
         control_layout.addWidget(self.force_checkbox)
         control_layout.addWidget(self.enabled_checkbox)
         control_layout.addStretch()
@@ -422,6 +427,9 @@ class ScheduleInterface(QWidget):
         title = BodyLabel(self.tr("Scheduled tasks"))
         title.setStyleSheet("font-weight: 600; font-size: 16px;")
         layout.addWidget(title)
+        self.retry_sync_button = PrimaryPushButton(self.tr("Retry system synchronization"))
+        self.retry_sync_button.clicked.connect(self._on_retry_sync)
+        layout.addWidget(self.retry_sync_button)
 
         self.schedule_table = TableWidget(self)
         self.schedule_table.setColumnCount(6)
@@ -490,6 +498,9 @@ class ScheduleInterface(QWidget):
         self.schedule_table.setItem(row, 0, item)
 
         pattern = QTableWidgetItem(entry.describe(self.tr))
+        pattern.setToolTip(entry.sync_error or self.tr("System synchronization complete"))
+        if entry.sync_error:
+            pattern.setText(pattern.text() + " — " + self.tr("Synchronization failed"))
         pattern.setFlags(pattern.flags() & ~Qt.ItemFlag.ItemIsEditable)
         self.schedule_table.setItem(row, 1, pattern)
 
@@ -527,10 +538,17 @@ class ScheduleInterface(QWidget):
         self.schedule_table.setCellWidget(row, 5, remove_button)
 
     def _on_enabled_toggled(self, entry_id: str, state: int) -> None:
-        self.schedule_service.set_schedule_enabled(entry_id, state != 0)
+        if not self.schedule_service.set_schedule_enabled(entry_id, state != 0):
+            self._info_with_log("warning", self.schedule_service.last_error or self.tr("Failed to update schedule."))
+            self._refresh_schedule_table(self.schedule_service.get_schedules())
 
     def _on_remove_schedule(self, entry_id: str) -> None:
-        self.schedule_service.remove_schedule(entry_id)
+        if not self.schedule_service.remove_schedule(entry_id):
+            self._info_with_log("warning", self.schedule_service.last_error or self.tr("Failed to remove schedule."))
+
+    def _on_retry_sync(self):
+        if not self.schedule_service.retry_system_sync():
+            self._info_with_log("warning", self.schedule_service.last_error or self.tr("System synchronization failed."))
 
     def _on_add_schedule(self) -> None:
         current_index = self.config_selector.currentIndex()
@@ -602,12 +620,14 @@ class ScheduleInterface(QWidget):
             schedule_type=schedule_type,
             params=params,
             force_start=self.force_checkbox.isChecked(),
+            run_elevated=self.elevated_checkbox.isChecked(),
+            reuse_existing=self.reuse_checkbox.isChecked(),
             enabled=self.enabled_checkbox.isChecked(),
             created_at=datetime.now(),
         )
         if not self.schedule_service.add_schedule(entry):
             self._info_with_log(
-                "warning", self.tr("Failed to persist the schedule.")
+                "warning", self.schedule_service.last_error or self.tr("Failed to persist the schedule.")
             )
             return
 

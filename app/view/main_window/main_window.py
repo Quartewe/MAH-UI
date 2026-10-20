@@ -441,6 +441,9 @@ class MainWindow(MSFluentWindow):
         auto_run: bool = False,
         switch_config_id: str | None = None,
         force_enable_test: bool = False,
+        startup_command_submitter=None,
+        startup_ready_callback=None,
+        startup_schedule_id: str | None = None,
     ):
         # 在 super().__init__() 之前初始化可能被 resizeEvent 访问的属性，避免属性不存在错误
         self._background_label = None
@@ -450,8 +453,13 @@ class MainWindow(MSFluentWindow):
         
         super().__init__()
         self._loop = loop
+        self._startup_command_submitter = startup_command_submitter
+        self._startup_ready_callback = startup_ready_callback
+        self._startup_commands_ready = False
         self._cli_auto_run = bool(auto_run)
         self._cli_switch_config_id = (switch_config_id or "").strip() or None
+        self._cli_schedule_id = startup_schedule_id
+        self._startup_config_error = ""
         self._cli_force_enable_test = bool(force_enable_test)
         self._auto_update_thread = None
         self._auto_update_in_progress = False
@@ -1778,12 +1786,22 @@ class MainWindow(MSFluentWindow):
 
     def _apply_cli_switch_config(self) -> None:
         """处理 CLI 请求的配置切换，在 UI 初始化前执行。"""
-        if not self._cli_switch_config_id:
+        from app.utils.startup_strategy import resolve_startup_config_id
+
+        try:
+            target = resolve_startup_config_id(
+                self.service_coordinator, self._cli_switch_config_id, self._cli_schedule_id
+            )
+        except ValueError as exc:
+            self._startup_config_error = str(exc)
+            logger.warning("启动配置请求无效，保持原配置: %s", exc)
             return
-        target = self._cli_switch_config_id
+        if not target:
+            return
         if self.service_coordinator.select_config(target):
             logger.info("CLI 指定配置已切换: %s", target)
         else:
+            self._startup_config_error = "config_selection_failed"
             logger.warning("CLI 指定配置不存在，保持原配置: %s", target)
 
     def _check_hotkey_permission(self):
@@ -3052,14 +3070,27 @@ class MainWindow(MSFluentWindow):
         logger.info("本体自动更新未成功启动，改为检查并执行 bundle 自动更新")
         self._check_and_start_bundle_update()
 
+    def _mark_startup_commands_ready(self):
+        if not self._startup_commands_ready:
+            self._startup_commands_ready = True
+            if self._startup_ready_callback is not None:
+                self._startup_ready_callback()
+
     def _schedule_auto_run(self) -> None:
         """根据 CLI 或配置决定是否在启动后自动运行任务。"""
+        self._mark_startup_commands_ready()
+        if self._startup_config_error:
+            logger.warning("启动运行未提交，配置请求无效: %s", self._startup_config_error)
+            return
         if self._auto_run_scheduled:
             return
         should_run = self._cli_auto_run or cfg.get(cfg.run_after_startup)
         if not should_run:
             return
         self._auto_run_scheduled = True
+        if self._startup_command_submitter is not None:
+            QTimer.singleShot(0, self._startup_command_submitter)
+            return
 
         async def _start_flow():
             try:
@@ -3080,6 +3111,8 @@ class MainWindow(MSFluentWindow):
         # 如果配置/CLI 不需要启动后自动运行，则仅保证更新状态收尾即可
         should_run = self._cli_auto_run or cfg.get(cfg.run_after_startup)
         if not should_run:
+            if not self._auto_update_in_progress and not self._bundle_update_in_progress:
+                self._mark_startup_commands_ready()
             logger.info("未开启启动后自动运行，取消更新后不再调度后续任务")
             return
 
@@ -3272,6 +3305,7 @@ class MainWindow(MSFluentWindow):
     def _on_all_updates_completed(self):
         """所有更新完成回调"""
         logger.info("收到所有更新完成信号")
+        self._mark_startup_commands_ready()
         # 所有更新（UI + bundle）完成后，如果还有待执行的自动运行，则在此统一调度
         if self._pending_auto_run:
             logger.info("所有更新已完成，开始执行启动后自动运行任务")
@@ -3666,6 +3700,11 @@ class MainWindow(MSFluentWindow):
 
     async def clear_thread_async(self):
         """异步清理线程和资源"""
+        scheduler = self.service_coordinator.schedule_service
+        scheduler.begin_close()
+        dispatcher = getattr(self, "command_dispatcher", None)
+        if dispatcher is not None:
+            dispatcher.begin_close()
         send_thread = getattr(self.service_coordinator.task_runner, "send_thread", None)
         # 兼容：旧版本 task_runner 可能没有暴露 send_thread，这里直接回落到全局单例
         if send_thread is None:
@@ -3687,6 +3726,9 @@ class MainWindow(MSFluentWindow):
             for result in results:
                 if isinstance(result, BaseException):
                     raise result
+            await scheduler.close()
+            if dispatcher is not None:
+                await dispatcher.close()
             await asyncio.to_thread(self._clear_maafw_sync)
             await asyncio.to_thread(self._stop_notice_thread, send_thread)
             self._stop_update_workers()

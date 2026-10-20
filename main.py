@@ -24,159 +24,89 @@ MFW-ChainFlow Assistant 启动文件
 
 import os
 import sys
-import argparse
 import atexit
-import hashlib
-import tempfile
 import shutil
-
-
-# 设置工作目录为运行方式位置
-if getattr(sys, "frozen", False):
-    os.chdir(os.path.dirname(sys.executable))
-    os.environ["MAAFW_BINARY_PATH"] = os.getcwd()
-else:
-    os.chdir(os.path.dirname(os.path.abspath(__file__)))
-
-
-def _migrate_ui_plugins_early() -> None:
-    """在 MaaFW 初始化前迁移 UI 插件，避免与原生 plugins 混用。"""
-    cwd = Path(os.getcwd())
-    target_dir = cwd / "app" / "plugins"
-    target_dir.mkdir(parents=True, exist_ok=True)
-
-    for legacy_dir in (cwd / "plugins", cwd / "ui_plugins"):
-        if not legacy_dir.is_dir():
-            continue
-        for file_path in legacy_dir.glob("*.py"):
-            if not file_path.is_file() or file_path.name.startswith("_"):
-                continue
-            target_path = target_dir / file_path.name
-            if target_path.exists():
-                continue
-            try:
-                shutil.move(str(file_path), str(target_path))
-            except Exception:
-                # 启动早期不阻断主流程，失败会在主窗口阶段再次尝试迁移并记录日志。
-                pass
-
-
 from pathlib import Path
 
-_migrate_ui_plugins_early()
 
+def _run(argv=None):
+    # Parse and forward before importing application modules or migrating files.
+    from mfw_cli import parse_startup_cli
+    from app.utils.install_paths import resolve_install_anchor
+    from app.utils.single_instance import SingleInstanceGuard, route_existing_instance, startup_request
 
-from app.utils.logger import logger
-from qasync import QEventLoop, asyncio
-
-# 应用qasync Windows平台补丁
-import app.utils.qasync_patch
-from qfluentwidgets import ConfigItem, FluentTranslator
-from PySide6.QtCore import Qt, QTranslator
-from PySide6.QtWidgets import QApplication
-
-
-from app.common.__version__ import __version__
-from app.common.config import cfg
-from app.view.main_window.main_window import MainWindow
-from app.common.config import Language
-from app.utils.crypto import crypto_manager
-from app.utils.ts_translator import TsTranslator
-
-
-class _SingleInstanceLock:
-    """跨平台进程互斥（同一二进制/脚本只允许一个主进程运行）。
-
-    - Windows: msvcrt.locking(非阻塞)
-    - macOS/Linux: fcntl.flock(非阻塞)
-
-    只要当前进程不退出且文件句柄不关闭，锁就会一直持有；进程崩溃时 OS 会自动释放锁。
-    """
-
-    def __init__(self, lock_key: str):
-        self.lock_key = str(lock_key)
-        self._fp = None
-        self.lock_path = None
-
-    @staticmethod
-    def _make_lock_path(lock_key: str) -> str:
-        # 只做“同一二进制互斥”：用可执行文件绝对路径做 key，避免不同安装目录互相影响。
-        h = hashlib.sha256(lock_key.encode("utf-8")).hexdigest()[:16]
-        filename = f"mfw_single_instance_{h}.lock"
-        return os.path.join(tempfile.gettempdir(), filename)
-
-    def acquire(self) -> bool:
-        if self._fp is not None:
-            return True
-
-        self.lock_path = self._make_lock_path(self.lock_key)
-        os.makedirs(os.path.dirname(self.lock_path), exist_ok=True)
-
-        # a+：文件不存在时创建；不截断
-        self._fp = open(self.lock_path, "a+", encoding="utf-8")
-        self._fp.seek(0)
-
+    args, qt_extra, deprecated = parse_startup_cli(argv)
+    initial_request = startup_request(args)
+    qt_argv = [sys.argv[0]] + qt_extra
+    single_instance = SingleInstanceGuard(str(resolve_install_anchor()))
+    if not single_instance.acquire():
+        from PySide6.QtCore import QCoreApplication
+        ipc_app = QCoreApplication.instance() or QCoreApplication(qt_argv)
         try:
-            if os.name == "nt":
-                import msvcrt
+            restarted = route_existing_instance(single_instance, args)
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        if not restarted:
+            return 0
+        # Do not retain a QCoreApplication before creating the primary QApplication.
+        import shiboken6
+        shiboken6.delete(ipc_app)
+    atexit.register(single_instance.release)
 
-                # 确保文件至少 1 字节，否则某些环境下锁定长度可能有坑
-                self._fp.seek(0, os.SEEK_END)
-                if self._fp.tell() == 0:
-                    self._fp.write("0")
-                    self._fp.flush()
-                self._fp.seek(0)
-                msvcrt.locking(self._fp.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(self._fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except Exception:
-            try:
-                self._fp.close()
-            except Exception:
-                pass
-            self._fp = None
-            return False
-
-    def release(self) -> None:
-        if self._fp is None:
-            return
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                self._fp.seek(0)
-                msvcrt.locking(self._fp.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(self._fp.fileno(), fcntl.LOCK_UN)
-        finally:
-            try:
-                self._fp.close()
-            finally:
-                self._fp = None
+    # 设置工作目录为运行方式位置
+    if getattr(sys, "frozen", False):
+        os.chdir(os.path.dirname(sys.executable))
+        os.environ["MAAFW_BINARY_PATH"] = os.getcwd()
+    else:
+        os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
 
-if __name__ == "__main__":
-    _instance_key = os.path.abspath(
-        sys.executable if getattr(sys, "frozen", False) else __file__
-    )
-    _single_instance = _SingleInstanceLock(_instance_key)
-    if not _single_instance.acquire():
-        try:
-            # 使用通用弹窗提示
-            from app.utils.startup_dialog import show_instance_running_dialog
+    def _migrate_ui_plugins_early() -> None:
+        """在 MaaFW 初始化前迁移 UI 插件，避免与原生 plugins 混用。"""
+        cwd = Path(os.getcwd())
+        target_dir = cwd / "app" / "plugins"
+        target_dir.mkdir(parents=True, exist_ok=True)
 
-            show_instance_running_dialog()
-        except Exception:
-            # 兜底：控制台环境
-            print("程序已经在运行中，请先关闭已打开的实例后再启动。", file=sys.stderr)
-            sys.exit(0)
+        for legacy_dir in (cwd / "plugins", cwd / "ui_plugins"):
+            if not legacy_dir.is_dir():
+                continue
+            for file_path in legacy_dir.glob("*.py"):
+                if not file_path.is_file() or file_path.name.startswith("_"):
+                    continue
+                target_path = target_dir / file_path.name
+                if target_path.exists():
+                    continue
+                try:
+                    shutil.move(str(file_path), str(target_path))
+                except Exception:
+                    # 启动早期不阻断主流程，失败会在主窗口阶段再次尝试迁移并记录日志。
+                    pass
 
-    atexit.register(_single_instance.release)
+
+    from pathlib import Path
+
+    _migrate_ui_plugins_early()
+
+
+    from app.utils.logger import logger
+    from qasync import QEventLoop, asyncio
+
+    # 应用qasync Windows平台补丁
+    import app.utils.qasync_patch
+    from qfluentwidgets import ConfigItem, FluentTranslator
+    from PySide6.QtCore import Qt, QTranslator
+    from PySide6.QtWidgets import QApplication
+
+
+    from app.common.__version__ import __version__
+    from app.common.config import cfg
+    from app.view.main_window.main_window import MainWindow
+    from app.common.config import Language
+    from app.utils.crypto import crypto_manager
+    from app.utils.ts_translator import TsTranslator
+
+
 
     logger.info(f"MFW 版本:{__version__}")
     logger.info(f"当前工作目录: {os.getcwd()}")
@@ -189,22 +119,6 @@ if __name__ == "__main__":
     faulthandler.enable(file=crash_log, all_threads=True)
     # 检查并加载密钥
     crypto_manager.ensure_key_exists()
-
-    # 启动参数解析
-    parser = argparse.ArgumentParser(
-        description="MFW-ChainFlow Assistant", add_help=True
-    )
-    parser.add_argument(
-        "-d", "--direct-run", action="store_true", help="启动后直接运行任务流"
-    )
-    parser.add_argument(
-        "-c", "--config", dest="config_id", help="启动后切换到指定配置ID"
-    )
-    parser.add_argument(
-        "-dev", "--dev", dest="enable_dev", action="store_true", help="显示测试页面"
-    )
-    args, qt_extra = parser.parse_known_args(sys.argv[1:])
-    qt_argv = [sys.argv[0]] + qt_extra
 
     # 全局异常钩子
     def global_except_hook(exc_type, exc_value, exc_traceback):
@@ -327,13 +241,36 @@ if __name__ == "__main__":
     except Exception as e:
         logger.warning(f"GPU 信息缓存初始化失败，忽略: {e}")
 
+    from app.core.service.app_command_dispatcher import AppCommandDispatcher
+    from app.utils.single_instance import startup_request
+
+    dispatcher = AppCommandDispatcher(loop)
+
+    def submit_startup_run():
+        from app.ipc.protocol import IpcCommand, IpcRequest
+        request = initial_request if args.direct_run else IpcRequest(IpcCommand.RUN, {"config_id": args.config_id})
+        response = dispatcher.submit_startup(request)
+        if not response.succeeded:
+            logger.warning("Startup command rejected: %s", response.code)
+
+    def startup_ready():
+        dispatcher.set_ready()
+        if not args.direct_run and args.config_id:
+            dispatcher.submit(initial_request)
+
     # 创建主窗口
     w = MainWindow(
         loop=loop,
         auto_run=args.direct_run,
         switch_config_id=args.config_id,
+        startup_schedule_id=args.schedule_id,
         force_enable_test=args.enable_dev,
+        startup_command_submitter=submit_startup_run,
+        startup_ready_callback=startup_ready,
     )
+    dispatcher.attach_window(w, ready=False)
+    if not single_instance.start_activation_server(dispatcher.submit, app):
+        logger.warning("Single-instance IPC server could not start")
     w.show()
 
     # 连接应用退出信号到事件循环停止
@@ -368,3 +305,10 @@ if __name__ == "__main__":
                 )
         except Exception as e:
             logger.warning(f"取消待处理任务时出错: {e}")
+
+    single_instance.release()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_run())
