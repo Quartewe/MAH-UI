@@ -55,6 +55,17 @@ def find_pyside6_tool(tool_name):
     return None
 
 
+def run_lupdate(command: list[str], output_ts_file: str) -> None:
+    """Fail the caller when the compiler fails, even if an older TS exists."""
+    result = subprocess.run(command, check=False, capture_output=True, text=True)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise RuntimeError(f"lupdate failed (exit {result.returncode}): {detail[:500]}")
+    if not os.path.isfile(output_ts_file):
+        raise RuntimeError(f"lupdate did not generate {output_ts_file}")
+    print(f"[成功] 生成 {os.path.basename(output_ts_file)} 文件")
+
+
 # 优先使用 pylupdate6（PySide6 中专门用于 Python 文件的工具）
 pylupdate6_path = find_pyside6_tool("pylupdate6")
 if not pylupdate6_path:
@@ -108,93 +119,79 @@ if len(sys.argv) > 1:
                 print("警告: 指定的目录中未找到 pylupdate6，使用 lupdate")
                 print("  注意: lupdate 可能不支持 Python 文件，请确保使用 pylupdate6")
 
-# 项目根目录
-project_root = os.getcwd()
+# 项目根目录（与 tools/lrelease.py 一致，避免在子目录执行时路径错误）
+_script_dir = Path(__file__).resolve().parent
+_project_root_path = _script_dir.parent
+if not (_project_root_path / "main.py").exists():
+    _project_root_path = Path.cwd()
+project_root = str(_project_root_path)
 
-# 输出的 .ts 文件路径
+# 输出的 .ts 文件路径（繁体仅 zh_TW；繁体译文风格见 llm_translate_ts）
 output_ts_files = [
     os.path.join(project_root, "app", "i18n", "i18n.zh_CN.ts"),
     os.path.join(project_root, "app", "i18n", "i18n.zh_TW.ts"),
     os.path.join(project_root, "app", "i18n", "i18n.ja_JP.ts"),
 ]
 
-# 创建 translations 目录（如果不存在）
+# 查找项目内所有的 Python 文件（每个语言 .ts 共用同一份源文件列表，只扫描一次）
+app_dir = os.path.join(project_root, "app")
+exclude_dirs = [
+    "__pycache__",
+    "i18n",  # 排除翻译文件目录
+]
+python_files: list[str] = []
+if os.path.exists(app_dir):
+    for root, dirs, files in os.walk(app_dir):
+        rel_path = os.path.relpath(root, app_dir)
+        if any(exclude_dir in rel_path.split(os.sep) for exclude_dir in exclude_dirs):
+            dirs[:] = []
+            continue
+        for file in files:
+            if file.endswith(".py"):
+                python_files.append(os.path.join(root, file))
+else:
+    print(f"警告: 未找到 app 目录: {app_dir}")
+    print("  将扫描整个项目目录...")
+    exclude_dirs_full = [
+        "dist",
+        "build",
+        "__pycache__",
+        ".git",
+        ".venv",
+        "venv",
+        "env",
+        "node_modules",
+        "backup",
+        "hotfix",
+        "runtime",
+        "tests",
+    ]
+    exclude_files = [
+        "build.py",
+        "generate_i18n.py",
+        "generate_custom_json.py",
+        "lrelease.py",
+        "find_i18n_tools.py",
+        "main.py",
+    ]
+    for root, dirs, files in os.walk(project_root):
+        rel_path = os.path.relpath(root, project_root)
+        if any(
+            exclude_dir in rel_path.split(os.sep) for exclude_dir in exclude_dirs_full
+        ):
+            dirs[:] = []
+            continue
+        for file in files:
+            if file.endswith(".py"):
+                file_path = os.path.join(root, file)
+                if os.path.dirname(file_path) == project_root and file in exclude_files:
+                    continue
+                python_files.append(file_path)
+
 for output_ts_file in output_ts_files:
     translations_dir = os.path.dirname(output_ts_file)
     if not os.path.exists(translations_dir):
         os.makedirs(translations_dir)
-
-    # 查找项目内所有的 Python 文件
-    # 只扫描 app 目录（主要的应用代码）
-    app_dir = os.path.join(project_root, "app")
-
-    # 排除的目录
-    exclude_dirs = [
-        "__pycache__",
-        "i18n",  # 排除翻译文件目录
-    ]
-
-    python_files = []
-    if os.path.exists(app_dir):
-        for root, dirs, files in os.walk(app_dir):
-            # 跳过排除的目录
-            rel_path = os.path.relpath(root, app_dir)
-            if any(
-                exclude_dir in rel_path.split(os.sep) for exclude_dir in exclude_dirs
-            ):
-                dirs[:] = []  # 跳过当前目录及其子目录
-                continue
-
-            for file in files:
-                if file.endswith(".py"):
-                    file_path = os.path.join(root, file)
-                    python_files.append(file_path)
-    else:
-        print(f"警告: 未找到 app 目录: {app_dir}")
-        print("  将扫描整个项目目录...")
-        # 如果 app 目录不存在，回退到扫描整个项目
-        exclude_dirs_full = [
-            "dist",
-            "build",
-            "__pycache__",
-            ".git",
-            ".venv",
-            "venv",
-            "env",
-            "node_modules",
-            "backup",
-            "hotfix",
-            "runtime",
-            "tests",
-        ]
-        exclude_files = [
-            "build.py",  # 已移动到 tools/build.py
-            "generate_i18n.py",
-            "generate_custom_json.py",
-            "lrelease.py",
-            "find_i18n_tools.py",
-            "updater.py",
-            "main.py",  # 排除 main.py，因为 lupdate 可能无法处理
-        ]
-
-        for root, dirs, files in os.walk(project_root):
-            rel_path = os.path.relpath(root, project_root)
-            if any(
-                exclude_dir in rel_path.split(os.sep)
-                for exclude_dir in exclude_dirs_full
-            ):
-                dirs[:] = []
-                continue
-
-            for file in files:
-                if file.endswith(".py"):
-                    file_path = os.path.join(root, file)
-                    if (
-                        os.path.dirname(file_path) == project_root
-                        and file in exclude_files
-                    ):
-                        continue
-                    python_files.append(file_path)
 
     # 构建命令
     # 对于 lupdate，需要使用目录方式并添加 -extensions py 选项
@@ -230,47 +227,4 @@ for output_ts_file in output_ts_files:
         print(f"  找到 {len(python_files)} 个 Python 文件")
         print("  使用 -extensions py 选项以支持 Python 文件")
 
-    try:
-        # 执行命令
-        result = subprocess.run(command, check=False, capture_output=True, text=True)
-
-        # 检查是否成功生成了文件（即使有警告也可能成功）
-        if os.path.exists(output_ts_file):
-            print(f"[成功] 生成 {os.path.basename(output_ts_file)} 文件")
-            # 如果有警告信息，显示但不作为错误
-            if result.stderr and "error" in result.stderr.lower():
-                # 过滤掉常见的可忽略错误
-                errors = [
-                    line
-                    for line in result.stderr.split("\n")
-                    if "error" in line.lower()
-                    and "no recognized extension" not in line.lower()
-                ]
-                if errors:
-                    print(f"  警告: {errors[0]}")
-        else:
-            print(f"[失败] 未生成 {os.path.basename(output_ts_file)} 文件")
-            if result.stderr:
-                # 显示完整的错误信息（但限制长度）
-                error_msg = result.stderr.strip()
-                if len(error_msg) > 500:
-                    error_msg = error_msg[:500] + "..."
-                print(f"  错误信息: {error_msg}")
-            if result.stdout:
-                # 也显示标准输出，可能包含有用信息
-                stdout_msg = result.stdout.strip()
-                if stdout_msg and len(stdout_msg) < 200:
-                    print(f"  输出信息: {stdout_msg}")
-    except FileNotFoundError:
-        print(f"[失败] 未找到工具: {pylupdate6_path}")
-        print("  提示: 请确保已安装 PySide6")
-        print("  可以通过以下方式解决:")
-        print("  1. 确保 PySide6 已正确安装: pip install PySide6")
-        print("  2. 通过命令行参数指定工具路径:")
-        print("     python generate_i18n.py <pylupdate6完整路径>")
-        print(
-            "  3. 检查 PySide6 安装目录中是否存在 pylupdate6.exe (Windows) 或 pylupdate6 (Linux/Mac)"
-        )
-        print("     通常位于: <Python安装目录>/Lib/site-packages/PySide6/")
-    except Exception as e:
-        print(f"[失败] 执行 lupdate 命令时出错: {e}")
+    run_lupdate(command, output_ts_file)

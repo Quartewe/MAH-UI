@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import List, Dict
 
 from app.utils.markdown_helper import render_markdown, remote_image_cache
+from app.utils.rich_text_helper import apply_rich_text_html, configure_rich_text_label
 
 # 以下代码引用自 AUTO_MAA 项目的 ./app/ui/Widget.py 文件，用于创建公告对话框
 ANNOUNCEMENT_BASE_DIR = Path.cwd() / "resource" / "announcement"
@@ -66,7 +67,7 @@ class NoticeMessageBox(MessageBoxBase):
 
         # 原 BodyLabel 初始化（保持不变）
         self.text = BodyLabel(self)
-        self.text.setOpenExternalLinks(True)
+        configure_rich_text_label(self.text)
         self.text.setWordWrap(True)
         self.text.setAlignment(Qt.AlignmentFlag.AlignTop)
 
@@ -106,9 +107,9 @@ class NoticeMessageBox(MessageBoxBase):
         self.index.index_changed.connect(self.__update_text)
         self.button_yes.clicked.connect(self.yesButton.click)
         self.button_cancel.clicked.connect(self.cancelButton.click)
+        self._last_rendered_text = ""
         self.index.index_cards[0].clicked.emit()
         remote_image_cache.image_cached.connect(self._on_remote_image_cached)
-        self._last_rendered_text = ""
 
     def __update_text(self, text: str):
         self._last_rendered_text = text
@@ -125,7 +126,7 @@ class NoticeMessageBox(MessageBoxBase):
         html = re.sub(r"<li><p>(.*?)</p></li>", r"<p><strong>◆ </strong>\1</p>", html)
         html = re.sub(r"<ul>(.*?)</ul>", r"\1", html)
 
-        self.text.setText(f"<body>{html}</body>")
+        apply_rich_text_html(self.text, f"<body>{html}</body>")
 
     def _on_remote_image_cached(self, _url: str):
         if self._last_rendered_text:

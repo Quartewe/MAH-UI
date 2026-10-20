@@ -45,6 +45,7 @@ from app.utils.asset_paths import load_app_logo_pixmap
 from app.utils.markdown_helper import render_markdown
 from app.utils.rich_text_helper import apply_rich_text_html
 from app.utils.release_notes import load_release_notes, resolve_project_name
+from app.common.fluent_tooltip import apply_fluent_tooltip
 
 UI_VERSION = getattr(
     version_meta,
@@ -505,7 +506,7 @@ class DashboardInterface(QWidget):
         title.setWordWrap(False)
         title.setMarqueeConfig(speed_px_per_sec=32.0, interval_ms=30, pause_ms=1200)
         title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        title.setToolTip(hero_title)
+        apply_fluent_tooltip(title, hero_title)
         text_col.addWidget(title)
         self._hero_title_label = title
 

@@ -44,6 +44,7 @@ from app.core.utils.option_binding import (
     normalize_target_entries,
     select_active_entry,
 )
+from app.common.fluent_tooltip import apply_fluent_tooltip
 
 
 class ClickableLabel(BodyLabel):
@@ -880,12 +881,12 @@ class TaskListItem(BaseListItem):
         display_text = text.strip()
         if display_text:
             self._option_full_text = display_text
-            self.option_label.setToolTip(display_text)
+            apply_fluent_tooltip(self.option_label, display_text)
             self.option_label.setText(display_text)
             return
         self._option_full_text = ""
         self.option_label.setText("")
-        self.option_label.setToolTip("")
+        apply_fluent_tooltip(self.option_label, "")
 
 
     def _named_entry_label(self, section: str, name: str) -> str:
@@ -947,13 +948,13 @@ class TaskListItem(BaseListItem):
         if option_values:
             display_text = " · ".join(option_values)
             self._option_full_text = display_text
-            self.option_label.setToolTip(display_text)  # 设置工具提示以便查看完整内容
+            apply_fluent_tooltip(self.option_label, display_text)  # 设置工具提示以便查看完整内容
             # 交给 OptionLabel 自己判断是否需要滚动
             self.option_label.setText(display_text)
         else:
             self._option_full_text = ""
             self.option_label.setText("")
-            self.option_label.setToolTip("")
+            apply_fluent_tooltip(self.option_label, "")
 
     def on_checkbox_changed(self, state):
         # 复选框状态变更处理
@@ -1160,7 +1161,7 @@ class TaskListItem(BaseListItem):
         """重写基类方法，创建删除按钮"""
         button = TransparentToolButton(FIF.DELETE)
         button.setFixedSize(34, 34)
-        button.setToolTip(self.tr("Delete task"))
+        apply_fluent_tooltip(button, self.tr("Delete task"))
         return button
 
     def _on_delete_button_clicked(self):

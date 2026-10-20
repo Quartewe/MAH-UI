@@ -490,3 +490,6 @@ app/plugins/*
 app/plugins
 
 .review
+
+# Optional local translation API token
+.llm.txt

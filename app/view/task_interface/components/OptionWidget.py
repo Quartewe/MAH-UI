@@ -31,6 +31,7 @@ from app.view.task_interface.components.Option_Widget_Mixin.ControllerSettingMix
     ControllerSettingWidget,
 )
 from ....core.core import ServiceCoordinator
+from app.utils.rich_text_helper import apply_rich_text_html, configure_rich_text_label
 
 
 class OptionWidget(QWidget, ResourceSettingMixin, PostActionSettingMixin):
@@ -334,13 +335,7 @@ class OptionWidget(QWidget, ResourceSettingMixin, PostActionSettingMixin):
         # 描述内容区域
         self.description_content = BodyLabel()
         self.description_content.setWordWrap(True)
-        self.description_content.setTextFormat(Qt.TextFormat.RichText)
-        # 启用链接点击交互（用于图片点击）
-        self.description_content.setTextInteractionFlags(
-            Qt.TextInteractionFlag.LinksAccessibleByMouse
-        )
-        self.description_content.setOpenExternalLinks(False)  # 不自动打开外部链接
-        self.description_content.linkActivated.connect(self._on_link_activated)
+        configure_rich_text_label(self.description_content, on_image_link=self._on_link_activated)
         self.description_content.setContextMenuPolicy(
             Qt.ContextMenuPolicy.NoContextMenu
         )
@@ -517,7 +512,7 @@ class OptionWidget(QWidget, ResourceSettingMixin, PostActionSettingMixin):
         was_expanded = self._description_animator.is_expanded()
         
         # 设置内容
-        self.description_content.setText(html)
+        apply_rich_text_html(self.description_content, html, on_image_link=self._on_link_activated)
         
         if was_expanded:
             # 如果已经展开，直接平滑过渡到新高度（不收回再展开）

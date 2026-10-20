@@ -17,6 +17,7 @@ from qfluentwidgets import (
 from app.core.service.Task_Service import DEFAULT_SPEEDRUN_CONFIG
 from app.core.speedrun.conditions.cron import DEFAULT_CRON_EXPRESSION
 from app.view.task_interface.components.Option_Framework.animations import HeightAnimator
+from app.common.fluent_tooltip import apply_fluent_tooltip
 
 
 class SpeedrunConfigWidget(QWidget):
@@ -141,7 +142,7 @@ class SpeedrunConfigWidget(QWidget):
         self.run_once_switch = SwitchButton(self)
         self.run_once_switch.setOnText(self.tr("Enabled"))
         self.run_once_switch.setOffText(self.tr("Disabled"))
-        self.run_once_switch.setToolTip(self.tr(
+        apply_fluent_tooltip(self.run_once_switch, self.tr(
             "Enabled: run once per period. Disabled: match the 24-hour window after the refresh time."
         ))
         common_form.addRow(self.tr("Run Once Per Period"), self.run_once_switch)
@@ -534,5 +535,3 @@ class SpeedrunConfigWidget(QWidget):
             }
 
         return config
-
-

@@ -82,6 +82,8 @@ from app.view.setting_interface.widget.NoticeType import (
     OneBotNoticeType,
     NoticeTimingDialog,
 )
+from app.common.theme_manager import apply_theme_from_config, bind_setting_interface_theme
+from app.common.fluent_tooltip import apply_fluent_tooltip
 
 _CONTACT_URL_PATTERN = re.compile(r"(?:https?://|www\.)[^\s，,]+")
 # 检测已经是 Markdown 链接格式的文本： [text](url)
@@ -164,7 +166,7 @@ class PluginSidebarCustomizationDialog(QDialog):
             drag_hint.setStyleSheet(
                 "color: rgba(255, 255, 255, 0.55); background: transparent;"
             )
-            drag_hint.setToolTip(self.tr("Drag to reorder"))
+            apply_fluent_tooltip(drag_hint, self.tr("Drag to reorder"))
 
             left_layout.addWidget(name_label)
             left_layout.addWidget(desc_label)
@@ -1250,14 +1252,7 @@ class SettingInterface(QWidget):
         )
         self.background_image_card.lineEdit.setText(background_path_value)
         self.background_image_card.lineEdit.setClearButtonEnabled(True)
-        self.background_image_card.toolbutton.installEventFilter(
-            ToolTipFilter(
-                self.background_image_card.toolbutton,
-                0,
-                ToolTipPosition.TOP,
-            )
-        )
-        self.background_image_card.toolbutton.setToolTip(self.tr("Browse image file"))
+        apply_fluent_tooltip(self.background_image_card.toolbutton, self.tr("Browse image file"))
         self.background_image_card.toolbutton.clicked.connect(
             self._choose_background_image
         )
@@ -1268,14 +1263,7 @@ class SettingInterface(QWidget):
         self.background_image_clear_button = ToolButton(
             FIF.DELETE, self.background_image_card
         )
-        self.background_image_clear_button.installEventFilter(
-            ToolTipFilter(
-                self.background_image_clear_button,
-                0,
-                ToolTipPosition.TOP,
-            )
-        )
-        self.background_image_clear_button.setToolTip(self.tr("Clear background image"))
+        apply_fluent_tooltip(self.background_image_clear_button, self.tr("Clear background image"))
         self.background_image_clear_button.clicked.connect(self._clear_background_image)
         clear_insert_index = self.background_image_card.hBoxLayout.count() - 1
         self.background_image_card.hBoxLayout.insertSpacing(clear_insert_index, 8)
@@ -1298,14 +1286,7 @@ class SettingInterface(QWidget):
         )
         self.home_cover_image_card.lineEdit.setText(home_cover_path_value)
         self.home_cover_image_card.lineEdit.setClearButtonEnabled(True)
-        self.home_cover_image_card.toolbutton.installEventFilter(
-            ToolTipFilter(
-                self.home_cover_image_card.toolbutton,
-                0,
-                ToolTipPosition.TOP,
-            )
-        )
-        self.home_cover_image_card.toolbutton.setToolTip(self.tr("Browse image file"))
+        apply_fluent_tooltip(self.home_cover_image_card.toolbutton, self.tr("Browse image file"))
         self.home_cover_image_card.toolbutton.clicked.connect(
             self._choose_home_cover_image
         )
@@ -1316,14 +1297,7 @@ class SettingInterface(QWidget):
         self.home_cover_image_clear_button = ToolButton(
             FIF.DELETE, self.home_cover_image_card
         )
-        self.home_cover_image_clear_button.installEventFilter(
-            ToolTipFilter(
-                self.home_cover_image_clear_button,
-                0,
-                ToolTipPosition.TOP,
-            )
-        )
-        self.home_cover_image_clear_button.setToolTip(self.tr("Clear home cover image"))
+        apply_fluent_tooltip(self.home_cover_image_clear_button, self.tr("Clear home cover image"))
         self.home_cover_image_clear_button.clicked.connect(self._clear_home_cover_image)
         clear_insert_index = self.home_cover_image_card.hBoxLayout.count() - 1
         self.home_cover_image_card.hBoxLayout.insertSpacing(clear_insert_index, 8)
@@ -2305,22 +2279,8 @@ class SettingInterface(QWidget):
         return resolve_project_name(self._get_interface_metadata(), cached_name=getattr(self, "name", None))
 
     def _apply_theme_from_config(self):
-        """确保设置界面初始化时与全局主题同步。"""
-        theme_mode = cfg.get(cfg.themeMode)
-        if theme_mode:
-            try:
-                setTheme(theme_mode)
-            except Exception as exc:
-                logger.warning("应用主题模式失败: %s", exc)
-
-        theme_color_item = getattr(cfg, "themeColor", None)
-        if theme_color_item:
-            theme_color = cfg.get(theme_color_item)
-            if theme_color:
-                try:
-                    setThemeColor(theme_color)
-                except Exception as exc:
-                    logger.warning("应用主题色失败: %s", exc)
+        """Apply the same theme used at application startup."""
+        apply_theme_from_config()
 
     def _apply_interface_font(self):
         """略微放大设置界面的默认字体以改善可读性。"""
@@ -2383,12 +2343,12 @@ class SettingInterface(QWidget):
                 )
             previous = cfg.get(cfg.home_cover_image_path) or ""
             self.home_cover_image_card.lineEdit.setText(previous)
-            self.home_cover_image_card.lineEdit.setToolTip(previous)
+            apply_fluent_tooltip(self.home_cover_image_card.lineEdit, previous)
             return
 
         cfg.set(cfg.home_cover_image_path, normalized)
         self.home_cover_image_card.lineEdit.setText(normalized)
-        self.home_cover_image_card.lineEdit.setToolTip(normalized)
+        apply_fluent_tooltip(self.home_cover_image_card.lineEdit, normalized)
         signalBus.home_cover_image_changed.emit(normalized)
 
 
@@ -2832,12 +2792,12 @@ class SettingInterface(QWidget):
             # 回滚到上一次有效的路径
             previous = cfg.get(cfg.background_image_path) or ""
             self.background_image_card.lineEdit.setText(previous)
-            self.background_image_card.lineEdit.setToolTip(previous)
+            apply_fluent_tooltip(self.background_image_card.lineEdit, previous)
             return
 
         cfg.set(cfg.background_image_path, normalized)
         self.background_image_card.lineEdit.setText(normalized)
-        self.background_image_card.lineEdit.setToolTip(normalized)
+        apply_fluent_tooltip(self.background_image_card.lineEdit, normalized)
         signalBus.background_image_changed.emit(normalized)
 
     def _on_background_opacity_changed(self, value: int):
@@ -3026,8 +2986,7 @@ class SettingInterface(QWidget):
 
         self.run_after_startup.checkedChanged.connect(self._onRunAfterStartupCardChange)
 
-        cfg.themeChanged.connect(setTheme)
-        self.themeColorCard.colorChanged.connect(lambda c: setThemeColor(c))
+        bind_setting_interface_theme(self)
         self.micaCard.checkedChanged.connect(signalBus.micaEnableChanged)
         self.multi_resource_adaptation_card.checkedChanged.connect(
             self._on_multi_resource_adaptation_changed

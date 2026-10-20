@@ -236,6 +236,10 @@ if __name__ == "__main__":
     app = QApplication(qt_argv)
     app.setAttribute(Qt.ApplicationAttribute.AA_DontCreateNativeWidgetSiblings)
 
+    from app.common.theme_manager import apply_theme_from_config
+
+    apply_theme_from_config()
+
     # 国际化配置
     locale: ConfigItem = cfg.get(cfg.language)
     translator = FluentTranslator(locale.value)
