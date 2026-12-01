@@ -417,7 +417,7 @@ def test_support_extras_are_inspectable_without_mutating_document(editor_module,
     battle_config["team"]["SUPPORT"]["future_filter"] = {"keep": [True, None]}
     document = editor_module.ConfigDocument(battle_config)
     expected = {key: value for key, value in battle_config["team"]["SUPPORT"].items()
-                if key not in ("name", "id")}
+                if key not in ("name", "id", "AR")}
     extras = document.support_extra_fields()
     assert extras == expected
     extras["future_filter"]["keep"].append("changed outside document")
@@ -439,7 +439,7 @@ def test_legacy_support_fields_follow_member_then_clear_on_identity_replacement(
     document.set_character(5, "moritaka", variant_id=4)
     assert document.get_slot(5) == support
     document.set_character(5, "moritaka", variant_id=3)
-    assert document.get_slot(5) == {"name": "moritaka", "id": 3}
+    assert document.get_slot(5) == {"name": "moritaka", "id": 3, "AR": support["AR"]}
     assert document.to_dict()["fight"] == battle_config["fight"]
     assert document.to_dict()["future_root"] == battle_config["future_root"]
 
@@ -452,26 +452,25 @@ def test_reselecting_same_support_keeps_every_legacy_filter(editor_module, battl
     assert json.loads(destination.read_text(encoding="utf-8")) == battle_config
 
 
-def test_replacing_support_card_clears_every_old_filter(editor_module, battle_config):
+def test_replacing_support_card_keeps_visible_ar_and_clears_hidden_filters(editor_module, battle_config):
     document = editor_module.ConfigDocument(battle_config)
     document.set_character(4, "moritaka", variant_id=3)
-    assert document.get_slot(4) == {"name": "moritaka", "id": 3}
     assert document.support_extra_fields() == {}
     expected = deepcopy(battle_config)
-    expected["team"]["SUPPORT"] = {"name": "moritaka", "id": 3}
+    expected["team"]["SUPPORT"] = {"name": "moritaka", "id": 3, "AR": "ar_moritaka_horkeukamui"}
     assert document.to_dict() == expected
 
 
-def test_first_support_selection_converts_existing_member_to_identity_only(editor_module):
+def test_first_support_selection_keeps_existing_ar(editor_module):
     document = editor_module.ConfigDocument(ordered_config(count=4, support=None))
     document.set_ar(3, "an_owned_ar")
     assert document.support_extra_fields(3) == {
-        "future": {"original_slot": 3}, "AR": "an_owned_ar",
+        "future": {"original_slot": 3},
     }
     document.set_support_slot(3)
     assert document.member_count == 4 and document.support_slot == 3
     assert members(document) == ["member_1", "member_2", "member_3", "member_4"]
-    assert document.get_slot(3) == {"name": "member_3", "id": 3}
+    assert document.get_slot(3) == {"name": "member_3", "id": 3, "AR": "an_owned_ar"}
     assert document.get_slot(2)["future"] == {"original_slot": 2}
     assert document.validate() == []
 
@@ -485,13 +484,9 @@ def test_clearing_support_keeps_member_as_owned_draft(editor_module, battle_conf
     assert "SUPPORT" not in document.to_dict()["team"] and document.validate()
 
 
-@pytest.mark.parametrize("operation", [
-    lambda document: document.set_character(4, "mob", element="wood"),
-    lambda document: document.set_ar(4, "new_support_ar"),
-])
-def test_support_rejects_lowstar_card_and_new_ar(editor_module, battle_config, operation):
+def test_support_rejects_lowstar_card(editor_module, battle_config):
     document = editor_module.ConfigDocument(battle_config)
-    assert_rejected_unchanged(editor_module, document, lambda: operation(document))
+    assert_rejected_unchanged(editor_module, document, lambda: document.set_character(4, "mob", element="wood"))
 
 
 def test_lowstar_owned_member_cannot_be_converted_to_support(editor_module, battle_config):
@@ -1155,6 +1150,25 @@ def test_editor_has_no_support_filter_entry_or_editing_api(editor, battle_config
     assert "助战筛选" not in {button.text() for button in editor.findChildren(fluent.PushButton)}
 
 
+def test_support_ar_picker_writes_and_clears_only_ar(editor, battle_config):
+    source = load_editor_data(editor, battle_config)
+    button = editor.rows[3].ar_combo
+    assert button.isEnabled() and button.accessibleName() == "ar_moritaka_horkeukamui"
+    editor._prepare_picker(button)
+    picker = button.picker
+    picker.search.setText("ar_shino")
+    picker.search.returnPressed.emit()
+    assert editor.save_file(source)
+    expected = deepcopy(battle_config)
+    expected["team"]["SUPPORT"]["AR"] = "ar_shino_moritaka"
+    assert json.loads(source.read_text(encoding="utf-8")) == expected
+    editor._prepare_picker(button)
+    picker.search.returnPressed.emit()
+    assert editor.save_file(source)
+    del expected["team"]["SUPPORT"]["AR"]
+    assert json.loads(source.read_text(encoding="utf-8")) == expected
+
+
 @pytest.mark.parametrize("conditions", [
     {"Level": 0, "SLevel": None, "Skill": "legacy", "select_mode": "future_mode"},
     {"Skill": 100, "S.A.Lv": 0, "HP": 0, "select_mode": "first", "future_filter": None},
@@ -1434,12 +1448,10 @@ def test_support_replacement_confirmation_runs_before_any_mutation(
     option = editor.catalog.find_character("moritaka", 3)
     editor._character_changed(4, option)
     assert editor.document.to_dict() == before and not editor._dirty
-    assert confirm.call_args.args[0] == {
-        "AR": "ar_moritaka_horkeukamui", "Level": 70,
-    }
+    assert confirm.call_args.args[0] == {"Level": 70}
     confirm.return_value = True
     editor._character_changed(4, option)
-    assert editor.document.get_slot(4) == {"name": "moritaka", "id": 3}
+    assert editor.document.get_slot(4) == {"name": "moritaka", "id": 3, "AR": "ar_moritaka_horkeukamui"}
     assert editor._dirty
 
 
@@ -1461,7 +1473,7 @@ def test_initial_support_conversion_can_be_cancelled_and_restores_dropdown(
     assert editor.document.get_slot(2) == {"name": "member_2", "id": 2}
     assert not editor.rows[0].down_button.isEnabled()
     assert not editor.rows[1].up_button.isEnabled()
-    assert not editor.rows[1].ar_combo.isEnabled()
+    assert editor.rows[1].ar_combo.isEnabled()
 
 
 def test_reorder_and_remove_buttons_follow_member_identity(editor, monkeypatch):

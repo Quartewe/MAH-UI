@@ -224,7 +224,7 @@ class ConfigDocument:
         character = self.get_slot(slot)
         return copy.deepcopy({
             key: value for key, value in (character or {}).items()
-            if key not in ("name", "id")
+            if key not in ("name", "id", "AR")
         })
 
     def set_character(self, slot, name, variant_id=None, element=None):
@@ -259,6 +259,8 @@ class ConfigDocument:
                     and str(previous["id"]).lstrip("0") == str(identity["id"]).lstrip("0")):
                 return
             character = identity
+            if "AR" in previous:
+                character["AR"] = previous["AR"]
         else:
             character = copy.deepcopy(previous or {})
             character.pop("id", None)
@@ -274,12 +276,13 @@ class ConfigDocument:
         self._check_slot(slot)
         if self.slots[slot - 1] is None:
             raise ValidationError(self._t('请先为该槽位选择角色，再设置 AR。'))
-        if slot == self.support_slot:
-            raise ValidationError(self._t('助战不能在此编辑 AR；旧助战附加字段会原样保留。'))
         if key is not None and not isinstance(key, str):
             raise ValidationError(self._t('AR 名称必须是文字或 null。'))
         character = copy.deepcopy(self.slots[slot - 1])
-        character["AR"] = key or None
+        if slot == self.support_slot and not key:
+            character.pop("AR", None)
+        else:
+            character["AR"] = key or None
         slots = list(self.slots)
         slots[slot - 1] = character
         self.slots = slots
@@ -305,7 +308,7 @@ class ConfigDocument:
                                             True, translate=self._t)
             if errors:
                 raise ValidationError(errors)
-            slots[n - 1] = {key: copy.deepcopy(character[key]) for key in ("name", "id")}
+            slots[n - 1] = {key: character[key] for key in ("name", "id", "AR") if key in character}
         else:
             character = slots.pop(self.support_slot - 1)
             slots.insert(n - 1, character)
@@ -785,7 +788,6 @@ _PLUGIN_I18N = {
         "卡面编号超出可编辑范围。": "卡面編號超出可編輯範圍。",
         "第 {p0} 槽位": "第 {p0} 槽位",
         "请先为该槽位选择角色，再设置 AR。": "請先為此槽位選擇角色，再設定 AR。",
-        "助战不能在此编辑 AR；旧助战附加字段会原样保留。": "無法在此編輯助戰 AR；既有助戰附加欄位會原樣保留。",
         "AR 名称必须是文字或 null。": "AR 名稱必須是文字或 null。",
         "队长不能作为助战槽位，请选择 2–6。": "隊長不能作為助戰槽位，請選擇 2–6。",
         "请先添加该位置的角色，再指定助战。": "請先新增此位置的角色，再指定助戰。",
@@ -847,8 +849,6 @@ _PLUGIN_I18N = {
         "队员": "隊員",
         "选择角色": "選擇角色",
         "选择角色，可按英文名筛选。": "選擇角色，可依英文名稱篩選。",
-        "旧 AR 条件已保留": "既有 AR 條件已保留",
-        "助战 AR 筛选暂不可用": "助戰 AR 篩選暫不可用",
         "[索引缺失] {p0}": "[索引缺失] {p0}",
         "新配置名称": "新設定名稱",
         "新配置（尚未保存）": "新配置（尚未儲存）",
@@ -865,7 +865,7 @@ _PLUGIN_I18N = {
         "原第 {p0} 位 · {p1}": "原第 {p0} 位 · {p1}",
         "确定并删除原队长": "確定並刪除原隊長",
         "更换助战": "更換助戰",
-        "此操作将清除原成员的以下附加条件，仅保留新助战的 name/id：": "此操作將清除原成員的以下附加條件，僅保留新助戰的 name/id：",
+        "此操作将清除原成员的以下附加条件：": "此操作將清除原成員的以下附加條件：",
         "是否继续？": "是否繼續？",
         "清除条件并继续": "清除條件並繼續",
         "此配置包含战斗中的位置和动作脚本，不建议使用此编辑器修改。\n调整队伍或顺序后，原脚本可能不再适用。脚本内容会原样保留。": "此配置包含戰鬥中的位置和動作腳本，不建議使用此編輯器修改。\n調整隊伍或順序後，原腳本可能不再適用。腳本內容會原樣保留。",
@@ -930,7 +930,6 @@ _PLUGIN_I18N = {
         "卡面编号超出可编辑范围。": "The form ID is outside the editable range.",
         "第 {p0} 槽位": "Slot {p0}",
         "请先为该槽位选择角色，再设置 AR。": "Select a character for this slot before setting AR.",
-        "助战不能在此编辑 AR；旧助战附加字段会原样保留。": "Support AR cannot be edited here. Existing extra Support fields will be preserved.",
         "AR 名称必须是文字或 null。": "The AR name must be a string or null.",
         "队长不能作为助战槽位，请选择 2–6。": "The Leader slot cannot be used for Support. Select slots 2–6.",
         "请先添加该位置的角色，再指定助战。": "Add a character to this slot before assigning Support.",
@@ -992,8 +991,6 @@ _PLUGIN_I18N = {
         "队员": "Member",
         "选择角色": "Select Character",
         "选择角色，可按英文名筛选。": "Select a character. Filter by English name.",
-        "旧 AR 条件已保留": "Existing AR conditions preserved",
-        "助战 AR 筛选暂不可用": "Support AR filtering unavailable",
         "[索引缺失] {p0}": "[Not in index] {p0}",
         "新配置名称": "New config name",
         "新配置（尚未保存）": "New config (not saved)",
@@ -1010,7 +1007,7 @@ _PLUGIN_I18N = {
         "原第 {p0} 位 · {p1}": "Previous slot {p0} · {p1}",
         "确定并删除原队长": "Confirm and Remove Leader",
         "更换助战": "Change Support",
-        "此操作将清除原成员的以下附加条件，仅保留新助战的 name/id：": "This will clear the following extra conditions from the previous member, keeping only the new Support's name/id:",
+        "此操作将清除原成员的以下附加条件：": "This will clear the following conditions from the previous member:",
         "是否继续？": "Continue?",
         "清除条件并继续": "Clear Conditions and Continue",
         "此配置包含战斗中的位置和动作脚本，不建议使用此编辑器修改。\n调整队伍或顺序后，原脚本可能不再适用。脚本内容会原样保留。": "This config includes in-battle position and action scripts. Editing it with this editor is not recommended.\nChanging the team or its order may make the original scripts unsuitable. Script contents will be preserved.",
@@ -1075,7 +1072,6 @@ _PLUGIN_I18N = {
         "卡面编号超出可编辑范围。": "カード番号が編集可能な範囲を超えています。",
         "第 {p0} 槽位": "スロット {p0}",
         "请先为该槽位选择角色，再设置 AR。": "先にこのスロットのキャラクターを選択してから、AR を設定してください。",
-        "助战不能在此编辑 AR；旧助战附加字段会原样保留。": "ここではサポートの AR は編集できません。既存のサポートの追加フィールドはそのまま保持されます。",
         "AR 名称必须是文字或 null。": "AR 名は文字列または null である必要があります。",
         "队长不能作为助战槽位，请选择 2–6。": "リーダーのスロットはサポートに指定できません。2–6 を選択してください。",
         "请先添加该位置的角色，再指定助战。": "先にこの位置にキャラクターを追加してから、サポートに指定してください。",
@@ -1137,8 +1133,6 @@ _PLUGIN_I18N = {
         "队员": "メンバー",
         "选择角色": "キャラクターを選択",
         "选择角色，可按英文名筛选。": "キャラクターを選択します。英語名で絞り込めます。",
-        "旧 AR 条件已保留": "既存の AR 条件を保持",
-        "助战 AR 筛选暂不可用": "サポートの AR 絞り込みは現在利用できません",
         "[索引缺失] {p0}": "[インデックス未登録] {p0}",
         "新配置名称": "新しい設定名",
         "新配置（尚未保存）": "新規設定（未保存）",
@@ -1155,7 +1149,7 @@ _PLUGIN_I18N = {
         "原第 {p0} 位 · {p1}": "変更前 {p0} 番目 · {p1}",
         "确定并删除原队长": "確定して元のリーダーを削除",
         "更换助战": "サポートを変更",
-        "此操作将清除原成员的以下附加条件，仅保留新助战的 name/id：": "この操作により元のメンバーの以下の追加条件が解除され、新しいサポートの name/id のみが保持されます：",
+        "此操作将清除原成员的以下附加条件：": "元のメンバーの以下の追加条件を解除します：",
         "是否继续？": "続行しますか？",
         "清除条件并继续": "条件を解除して続行",
         "此配置包含战斗中的位置和动作脚本，不建议使用此编辑器修改。\n调整队伍或顺序后，原脚本可能不再适用。脚本内容会原样保留。": "この設定には戦闘中の位置や動作のスクリプトが含まれているため、このエディターでの変更は推奨しません。\nチームや順序を変更すると、元のスクリプトが適切に動作しなくなる可能性があります。スクリプトの内容はそのまま保持されます。",
@@ -1569,14 +1563,11 @@ class ConfigEditorWidget(QWidget):
                 if option is None:
                     row.character_combo.setToolTip(self._t('选择角色，可按英文名筛选。'))
                 row.character_combo.setEnabled(row.slot <= min(count + 1, 6) and not self._scope_blocked)
-                if row.slot == support:
-                    ar_text = self._t('旧 AR 条件已保留') if ar else self._t('助战 AR 筛选暂不可用')
-                else:
-                    ar_text = self._option_label(ar) if ar else self._t('未指定 AR')
                 self._set_picker_display(
-                    row.ar_combo, ar_text, ar.image_path if ar and row.slot != support else None,
+                    row.ar_combo, self._option_label(ar) if ar else self._t('未指定 AR'),
+                    ar.image_path if ar else None,
                 )
-                row.ar_combo.setEnabled(info is not None and row.slot != support and not self._scope_blocked)
+                row.ar_combo.setEnabled(info is not None and not self._scope_blocked)
                 row.up_button.setEnabled(
                     info is not None and row.slot > 1
                     and not (row.slot == 2 and support == 2) and not self._scope_blocked)
@@ -1724,7 +1715,7 @@ class ConfigEditorWidget(QWidget):
         if not fields:
             return True
         reason = reason or self._t('更换助战')
-        message = (self._t('此操作将清除原成员的以下附加条件，仅保留新助战的 name/id：')
+        message = (self._t('此操作将清除原成员的以下附加条件：')
                    + '\n' + '、'.join(fields) + '\n' + self._t('是否继续？'))
         dialog = MessageBox(reason, message, self.window())
         dialog.yesButton.setText(self._t('清除条件并继续'))
