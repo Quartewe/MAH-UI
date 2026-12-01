@@ -1746,6 +1746,39 @@ def test_open_duplicate_and_rename_to_resolve_collision(editor, battle_config, m
     assert json.loads(second.read_text(encoding="utf-8")) == ordered_config()
 
 
+def test_source_bundle_uses_agent_data_directory_and_assets_images(
+        editor_module, qt_app, resources, tmp_path, battle_config):
+    project = tmp_path / "MAH"
+    assets = project / "assets"
+    shutil.copytree(resources / "index", assets / "index")
+    shutil.copytree(resources / "base", assets / "resource/base")
+    portrait = assets / "resource/base/image/character/mob/wood/default.png"
+    nested = portrait.parent / "01/default"
+    nested.mkdir(parents=True)
+    portrait.rename(nested / portrait.name)
+    (project / "agent").mkdir()
+    (project / "agent/main.py").touch()
+    interface = assets / "interface.json"
+    write_config(interface, {"agent": {"child_args": ["../agent/main.py"]}})
+    context, _, _ = bundle_context(assets)
+    widget = editor_module.ConfigEditorWidget(context=context)
+    try:
+        directory = project / "data/auto_combat"
+        source = write_config(directory / "team.json", battle_config)
+        widget._ensure_initialized()
+        assert widget.data_dir == directory and widget.config_combo.findData(source) >= 0
+        assert len(widget.catalog.characters) == 4 and len(widget.catalog.ars) == 2
+        assert all(option.image_path.is_file() for option in [*widget.catalog.characters, *widget.catalog.ars])
+        assert not (assets / "data").exists()
+        write_config(interface, {"agent": {"child_args": ["agent/main.py"]}})
+        assert editor_module.default_config_dir(context) == assets / "data/auto_combat"
+    finally:
+        widget.dispose()
+        widget.close()
+        widget.deleteLater()
+        qt_app.processEvents()
+
+
 def test_host_widget_defers_catalog_loading_and_uses_selected_bundle_for_both_paths(
         editor_module, qt_app, resources, tmp_path, monkeypatch):
     bundle = tmp_path / "selected bundle"

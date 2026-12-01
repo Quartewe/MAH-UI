@@ -610,7 +610,7 @@ def _catalog_image_path(raw_path, image_root, category):
             return image if image.resolve().is_relative_to(root) else None
         for folder in sorted(candidate.iterdir(), key=lambda p: p.name.casefold()):
             if folder.is_dir() and folder.name != "default" and folder.resolve().is_relative_to(root):
-                image = _catalog_first_image(folder)
+                image = _catalog_first_image(folder / "default") or _catalog_first_image(folder)
                 if image is not None and image.resolve().is_relative_to(root):
                     return image
     except (OSError, ValueError, RuntimeError):
@@ -631,9 +631,10 @@ class ResourceCatalog:
         if not root.is_dir():
             raise CatalogError(_t('资源目录不存在或不是文件夹：{p0}', p0=root))
         direct_image = root / "base" / "image" if (root / "base").is_dir() else root / "image"
+        bundle_image = root / "resource" / "base" / "image"
         layouts = [
-            (root / "index", direct_image),
-            (root / "resource" / "index", root / "resource" / "base" / "image"),
+            (root / "resource" / "index", bundle_image),
+            (root / "index", bundle_image if bundle_image.is_dir() else direct_image),
             (root / "assets" / "resource" / "index", root / "assets" / "resource" / "base" / "image"),
             (root / "assets" / "index", root / "assets" / "resource" / "base" / "image"),
         ]
@@ -709,7 +710,24 @@ def active_bundle_root(context):
 
 def default_config_dir(context=None):
     root = active_bundle_root(context) if context is not None else None
-    return root / 'data' / 'auto_combat' if root is not None else None
+    if root is None:
+        return None
+    # The source checkout launches ../agent/main.py from assets/interface.json.
+    # Installed bundles launch their agent inside the selected bundle instead.
+    interface = root / 'interface.json'
+    if root.name.casefold() == 'assets' and interface.is_file():
+        try:
+            manifest = json.loads(interface.read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError):
+            return None
+        agent = manifest.get('agent') if isinstance(manifest, dict) else None
+        args = agent.get('child_args') if isinstance(agent, dict) else None
+        if isinstance(args, list) and any(
+                isinstance(arg, str) and Path(arg).as_posix() == '../agent/main.py' for arg in args):
+            if not (root.parent / 'agent/main.py').is_file():
+                return None
+            root = root.parent
+    return root / 'data' / 'auto_combat'
 
 
 def discover_config_files(directory):
