@@ -1184,8 +1184,8 @@ def test_editor_uses_existing_fluent_controls_and_contiguous_add_rows(editor):
     assert not editor.support_combo.isEnabled()
     assert [row.character_combo.isEnabled() for row in editor.rows] == [True] + [False] * 5
     for row in editor.rows:
-        assert type(row.character_combo) is fluent.DropDownPushButton
-        assert type(row.ar_combo) is fluent.DropDownPushButton
+        assert isinstance(row.character_combo, fluent.DropDownPushButton)
+        assert isinstance(row.ar_combo, fluent.DropDownPushButton)
         assert type(row.character_combo.picker.search) is fluent.SearchLineEdit
         assert type(row.character_combo.picker.choices) is fluent.ListWidget
         assert type(row.up_button) is fluent.ToolButton
@@ -1276,7 +1276,7 @@ def test_ctrl_s_saves_from_editor_children_and_is_scoped_to_the_page(
     ("character", "moritaka 04", ("moritaka", 4, None)),
     ("ar", "horkeukamui", "ar_moritaka_horkeukamui"),
 ])
-def test_picker_reopening_retains_query_large_icons_and_typed_selection_in_both_themes(
+def test_picker_reopening_resets_query_and_keeps_large_icons_and_typed_selection(
         editor, battle_config, kind, query, key, theme):
     load_editor_data(editor, battle_config)
     button = editor.rows[0].character_combo if kind == "character" else editor.rows[0].ar_combo
@@ -1290,7 +1290,8 @@ def test_picker_reopening_retains_query_large_icons_and_typed_selection_in_both_
         assert icon_size.width() == icon_size.height() and icon_size.width() >= 44
         picker.search.setText(query)
         editor._prepare_picker(button)
-        assert picker.search.text() == query
+        assert picker.search.text() == "" and picker.choices.count() > 1
+        picker.search.setText(query)
         assert picker.choices.count() == 1
         item = picker.choices.item(0)
         assert item.data(Qt.UserRole).key == key
@@ -1387,7 +1388,7 @@ def test_unspecified_ar_is_a_real_clear_selection_and_never_written_as_label(edi
 
 
 @pytest.mark.parametrize("next_document", ["new", "open"])
-def test_document_switch_keeps_searches_and_discards_missing_resource_options(
+def test_document_switch_resets_picker_search_and_discards_missing_resource_options(
         editor, battle_config, next_document):
     battle_config["team"]["LEADER"].update(name="unavailable_card", id=99, AR="unavailable_ar")
     source = load_editor_data(editor, battle_config)
@@ -1399,6 +1400,8 @@ def test_document_switch_keeps_searches_and_discards_missing_resource_options(
         editor._prepare_picker(button)
         assert missing_key in [option.key for option in button.picker.options]
         button.picker.search.setText("unavailable")
+        assert "[索引缺失]" in button.accessibleName()
+        assert "[索引缺失]" in button.picker.choices.item(0).text()
     editor.config_search.setText("team")
     assert editor.save_file(source)
     assert json.loads(source.read_text(encoding="utf-8")) == battle_config
@@ -1414,7 +1417,7 @@ def test_document_switch_keeps_searches_and_discards_missing_resource_options(
         editor._config_selected(index)
         assert editor.document.source_path == other
     for button in (editor.rows[0].character_combo, editor.rows[0].ar_combo):
-        assert button.picker.search.text() == "unavailable"
+        assert button.picker.search.text() == ""
         editor._prepare_picker(button)
         assert not any("unavailable" in str(option.key) for option in button.picker.options)
     assert editor.config_search.text() == "team"
@@ -1691,6 +1694,26 @@ def test_picker_search_enter_selects_first_or_highlighted_result(editor, highlig
     assert editor.document.get_slot(1)["name"] == expected.name
     assert editor.document.get_slot(1)["id"] == expected.variant_id
     assert editor._dirty
+
+
+@pytest.mark.parametrize("key", [Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter, None],
+                         ids=["space", "return", "enter", "mouse"])
+def test_picker_opens_with_panel_fully_visible_and_search_focused(editor, qt_app, key):
+    editor.show()
+    qt_app.processEvents()
+    button = editor.rows[0].character_combo
+    button.setFocus()
+    if key is None:
+        QTest.mouseClick(button, Qt.LeftButton)
+    else:
+        QTest.keyClick(button, key)
+    qt_app.processEvents()
+    popup = button.picker.menu
+    assert popup.isVisible() and button.picker.search.hasFocus()
+    assert popup.rect().contains(popup.view.geometry())
+    assert popup.view.geometry().left() == popup.width() - popup.view.geometry().right() - 1
+    QTest.keyClick(button.picker.search, Qt.Key_Escape)
+    assert not popup.isVisible()
 
 
 @pytest.mark.parametrize("choice", ["save", "discard", "save-as"])

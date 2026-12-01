@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
-from PySide6.QtCore import QEvent, QSize, QTimer, Qt
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt
 from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QListWidgetItem, QSizePolicy,
@@ -18,8 +18,8 @@ from PySide6.QtWidgets import (
 )
 from qfluentwidgets import (
     BodyLabel, CaptionLabel, ComboBox, DropDownPushButton, FluentIcon as FIF,
-    IconWidget, LineEdit, ListWidget, MessageBox, MessageBoxBase, PrimaryPushButton,
-    PushButton, RoundMenu, ScrollArea, SearchLineEdit, SimpleCardWidget,
+    Flyout, FlyoutViewBase, IconWidget, LineEdit, ListWidget, MessageBox, MessageBoxBase,
+    PrimaryPushButton, PushButton, ScrollArea, SearchLineEdit, SimpleCardWidget,
     StrongBodyLabel, SubtitleLabel, ToolButton, ToolTipFilter,
 )
 
@@ -509,13 +509,14 @@ class CatalogError(ValueError):
 
 
 class CharacterOption:
-    def __init__(self, name, variant_id, element, rarity, weapon, image_path):
+    def __init__(self, name, variant_id, element, rarity, weapon, image_path, *, indexed=True):
         self.name = name
         self.variant_id = variant_id
         self.element = element
         self.rarity = rarity
         self.weapon = weapon
         self.image_path = image_path
+        self.indexed = indexed
 
     @property
     def key(self):
@@ -533,10 +534,11 @@ class CharacterOption:
 
 
 class AROption:
-    def __init__(self, key, jp_name="", image_path=None):
+    def __init__(self, key, jp_name="", image_path=None, *, indexed=True):
         self.key = key
         self.jp_name = jp_name
         self.image_path = image_path
+        self.indexed = indexed
 
     @property
     def label(self):
@@ -847,6 +849,7 @@ _PLUGIN_I18N = {
         "选择角色，可按英文名筛选。": "選擇角色，可依英文名稱篩選。",
         "旧 AR 条件已保留": "既有 AR 條件已保留",
         "助战 AR 筛选暂不可用": "助戰 AR 篩選暫不可用",
+        "[索引缺失] {p0}": "[索引缺失] {p0}",
         "新配置名称": "新設定名稱",
         "新配置（尚未保存）": "新配置（尚未儲存）",
         "● 未保存修改 ·": "● 未儲存變更 ·",
@@ -991,6 +994,7 @@ _PLUGIN_I18N = {
         "选择角色，可按英文名筛选。": "Select a character. Filter by English name.",
         "旧 AR 条件已保留": "Existing AR conditions preserved",
         "助战 AR 筛选暂不可用": "Support AR filtering unavailable",
+        "[索引缺失] {p0}": "[Not in index] {p0}",
         "新配置名称": "New config name",
         "新配置（尚未保存）": "New config (not saved)",
         "● 未保存修改 ·": "● Unsaved changes ·",
@@ -1135,6 +1139,7 @@ _PLUGIN_I18N = {
         "选择角色，可按英文名筛选。": "キャラクターを選択します。英語名で絞り込めます。",
         "旧 AR 条件已保留": "既存の AR 条件を保持",
         "助战 AR 筛选暂不可用": "サポートの AR 絞り込みは現在利用できません",
+        "[索引缺失] {p0}": "[インデックス未登録] {p0}",
         "新配置名称": "新しい設定名",
         "新配置（尚未保存）": "新規設定（未保存）",
         "● 未保存修改 ·": "● 未保存の変更 ·",
@@ -1196,6 +1201,15 @@ def _make_translator(context):
             text = source
         return text.format(**values)
     return translate
+
+
+class _PickerButton(DropDownPushButton):
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.click()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
 
 
 class ConfigEditorWidget(QWidget):
@@ -1346,7 +1360,8 @@ class ConfigEditorWidget(QWidget):
             apply_fluent_tooltip(widget, text)
 
     def _make_picker(self, kind, slot, parent):
-        button = DropDownPushButton('', parent)
+        button = _PickerButton('', parent)
+        button.setFocusPolicy(Qt.StrongFocus)
         button.setMinimumHeight(56)
         button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         button.setMinimumWidth(145)
@@ -1364,11 +1379,8 @@ class ConfigEditorWidget(QWidget):
         label.setAttribute(Qt.WA_TransparentForMouseEvents)
         content.addWidget(image)
         content.addWidget(label, 1)
-        menu = RoundMenu(parent=button)
-        panel = SimpleCardWidget(menu)
-        available = self.screen().availableGeometry()
-        panel.setFixedSize(min(550, available.width() - 60),
-                           min(420, max(240, available.height() // 2 - 30)))
+        panel = FlyoutViewBase()
+        menu = Flyout(panel, button, isDeleteOnClose=False)
         box = QVBoxLayout(panel)
         box.setContentsMargins(10, 10, 10, 10)
         search = SearchLineEdit(panel)
@@ -1380,24 +1392,39 @@ class ConfigEditorWidget(QWidget):
         box.addWidget(choices, 1)
         count = CaptionLabel(panel)
         box.addWidget(count)
-        menu.addWidget(panel, selectable=False)
-        button.setMenu(menu)
         button.picker = SimpleNamespace(
             kind=kind, slot=slot, menu=menu,
             search=search, choices=choices, count=count, options=[], image=image,
             label=label, text='',
         )
-        button.pressed.connect(lambda b=button: self._prepare_picker(b))
+        button.clicked.connect(lambda _checked=False, b=button: self._open_picker(b))
         search.textChanged.connect(lambda _text, b=button: self._filter_picker(b))
         choices.itemClicked.connect(lambda item, b=button: self._picker_selected(b, item))
         search.returnPressed.connect(lambda b=button: self._picker_return(b))
-        menu.picker_button = button
-        menu.installEventFilter(self)
         label.picker_button = button
         label.installEventFilter(self)
         self._tooltip(button, self._t('选择角色卡面，可按英文名搜索。') if kind == 'character'
                       else self._t('未指定 AR 时，跳过自有角色的 AR 装备设置。'))
         return button
+
+    def _open_picker(self, button):
+        self._prepare_picker(button)
+        picker = button.picker
+        popup = picker.menu
+        screen = button.screen().availableGeometry()
+        popup.view.setFixedSize(min(550, screen.width() - 30), min(420, screen.height() // 2))
+        popup.adjustSize()
+        top = button.mapToGlobal(QPoint(0, 0))
+        below = top.y() + button.height()
+        y = below if below + popup.height() <= screen.bottom() + 1 else top.y() - popup.height()
+        x = top.x() + (button.width() - popup.width()) // 2
+        popup.move(max(screen.left(), min(x, screen.right() + 1 - popup.width())),
+                   max(screen.top(), y))
+        popup.show()
+        picker.search.setFocus()
+
+    def _option_label(self, option):
+        return option.label if option.indexed else self._t('[索引缺失] {p0}', p0=option.label)
 
     def _set_picker_display(self, button, text, image_path=None):
         picker = button.picker
@@ -1426,7 +1453,10 @@ class ConfigEditorWidget(QWidget):
         if current is not None and not any(option.key == current.key for option in options):
             options.append(current)
         picker.options = options
-        self._filter_picker(button)
+        if picker.search.text():
+            picker.search.clear()
+        else:
+            self._filter_picker(button)
 
     def _icon(self, path):
         if path is None:
@@ -1452,9 +1482,10 @@ class ConfigEditorWidget(QWidget):
                    if all(part in (option.label + ' ' + str(getattr(option, 'jp_name', '') or '')).casefold()
                           for part in query.split())]
         for option in matches:
-            item = QListWidgetItem(self._icon(option.image_path), option.label)
+            label = self._option_label(option)
+            item = QListWidgetItem(self._icon(option.image_path), label)
             item.setData(Qt.UserRole, option)
-            item.setToolTip(option.label)
+            item.setToolTip(label)
             item.setSizeHint(QSize(1, 64))
             picker.choices.addItem(item)
         picker.count.setText(self._t('{p0} 个结果', p0=len(matches)) if matches else self._t('没有匹配结果，请修改关键词。'))
@@ -1499,14 +1530,14 @@ class ConfigEditorWidget(QWidget):
         if option is not None:
             return option
         variant = int(info['id']) if info.get('id') is not None else None
-        return CharacterOption(info['name'], variant, info.get('element'), None, '', None)
+        return CharacterOption(info['name'], variant, info.get('element'), None, '', None, indexed=False)
 
     def _ar_option(self, info):
         key = info.get('AR') if info else None
         if not key:
             return None
         option = self.catalog.find_ar(key) if self.catalog else None
-        return option or AROption(key)
+        return option or AROption(key, indexed=False)
 
     def _sync_ui(self):
         self._updating = True
@@ -1532,15 +1563,16 @@ class ConfigEditorWidget(QWidget):
                     role_text = self._t('候补') if row.slot >= 5 else self._t('队员')
                 row.role_label.setText(role_text)
                 self._set_picker_display(
-                    row.character_combo, option.label if option else self._t('选择角色'),
+                    row.character_combo, self._option_label(option) if option else self._t('选择角色'),
                     option.image_path if option else None,
                 )
-                row.character_combo.setToolTip(option.label if option else self._t('选择角色，可按英文名筛选。'))
+                if option is None:
+                    row.character_combo.setToolTip(self._t('选择角色，可按英文名筛选。'))
                 row.character_combo.setEnabled(row.slot <= min(count + 1, 6) and not self._scope_blocked)
                 if row.slot == support:
                     ar_text = self._t('旧 AR 条件已保留') if ar else self._t('助战 AR 筛选暂不可用')
                 else:
-                    ar_text = ar.label if ar else self._t('未指定 AR')
+                    ar_text = self._option_label(ar) if ar else self._t('未指定 AR')
                 self._set_picker_display(
                     row.ar_combo, ar_text, ar.image_path if ar and row.slot != support else None,
                 )
@@ -1941,6 +1973,7 @@ class ConfigEditorWidget(QWidget):
                 picker = button.picker
                 picker.menu.close()
                 picker.options = []
+                picker.search.clear()
                 picker.choices.clear()
 
     def _bind_context(self):
@@ -2008,8 +2041,6 @@ class ConfigEditorWidget(QWidget):
         if isinstance(watched, BodyLabel) and hasattr(watched, 'picker_button'):
             if event.type() in (QEvent.Resize, QEvent.FontChange):
                 self._fit_picker_text(watched.picker_button)
-        if isinstance(watched, RoundMenu) and hasattr(watched, 'picker_button') and event.type() == QEvent.Show:
-            QTimer.singleShot(0, watched.picker_button.picker.search.setFocus)
         if watched is self._filtered_window and event.type() == QEvent.Close:
             if getattr(watched, '_shutdown_cleanup_completed', False) or getattr(watched, '_shutdown_cleanup_started', False):
                 return False
