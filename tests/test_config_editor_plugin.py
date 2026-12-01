@@ -20,7 +20,7 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QObject, QPoint, QPointF, Qt, Signal
+from PySide6.QtCore import QObject, QPoint, QPointF, QTimer, Qt, Signal
 from PySide6.QtGui import QCloseEvent, QColor, QImage, QPalette, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
@@ -1691,6 +1691,59 @@ def test_picker_search_enter_selects_first_or_highlighted_result(editor, highlig
     assert editor.document.get_slot(1)["name"] == expected.name
     assert editor.document.get_slot(1)["id"] == expected.variant_id
     assert editor._dirty
+
+
+@pytest.mark.parametrize("choice", ["save", "discard", "save-as"])
+def test_reopen_current_file_uses_result_of_unsaved_prompt(
+        editor, editor_module, battle_config, monkeypatch, choice):
+    source = load_editor_data(editor, battle_config)
+    if choice == "save-as":
+        assert editor.new_document()
+        editor.document = editor_module.ConfigDocument(ordered_config())
+        monkeypatch.setattr(editor_module.QFileDialog, "getSaveFileName", lambda *args: (str(source), ""))
+    editor._ar_changed(1, editor.catalog.find_ar("ar_moritaka_horkeukamui"))
+    edited = editor.document.to_dict()
+    assert edited != battle_config
+    monkeypatch.setattr(editor, "_confirm_discard",
+                        editor_module.ConfigEditorWidget._confirm_discard.__get__(editor))
+    original_exec = fluent.MessageBoxBase.exec
+
+    def choose(dialog):
+        button = dialog.yesButton if choice != "discard" else next(
+            b for b in dialog.findChildren(fluent.PushButton) if b.text() == "放弃修改")
+        QTimer.singleShot(0, button.click)
+        return original_exec(dialog)
+
+    monkeypatch.setattr(fluent.MessageBoxBase, "exec", choose)
+    editor._config_selected(editor.config_combo.findData(source))
+    expected = battle_config if choice == "discard" else edited
+    assert not editor._dirty and editor.document.to_dict() == expected
+    assert editor._save_clicked()
+    assert json.loads(source.read_text(encoding="utf-8")) == expected
+
+
+@pytest.mark.parametrize("new_name", ["team.one", "team.one.json"])
+def test_open_duplicate_and_rename_to_resolve_collision(editor, battle_config, monkeypatch, new_name):
+    first = write_config(editor.data_dir / "a/team.json", battle_config)
+    second = write_config(editor.data_dir / "b/team.json", ordered_config())
+    editor._refresh_config_files()
+    editor._config_selected(editor.config_combo.findData(first))
+    assert editor.document.source_path == first
+    with pytest.raises(ValueError, match="同名"):
+        editor.save_file(first)
+
+    def rename_dialog(dialog):
+        field = dialog.findChild(fluent.LineEdit)
+        assert dialog.widget.minimumWidth() >= 400
+        assert field.selectedText() == field.text() == "team"
+        field.setText(new_name)
+        return True
+
+    monkeypatch.setattr(fluent.MessageBoxBase, "exec", rename_dialog)
+    assert editor._rename_clicked()
+    assert editor.document.source_path == first.with_name("team.one.json")
+    assert not first.exists() and editor._save_clicked()
+    assert json.loads(second.read_text(encoding="utf-8")) == ordered_config()
 
 
 def test_host_widget_defers_catalog_loading_and_uses_selected_bundle_for_both_paths(

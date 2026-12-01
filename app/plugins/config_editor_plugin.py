@@ -400,7 +400,7 @@ class ConfigDocument:
         return errors
 
     @staticmethod
-    def _destination(path, config_root=None, exclude=None, translate=None):
+    def _scoped_path(path, config_root=None, translate=None):
         _t = translate or _plain_text
         destination = Path(path).absolute()
         if destination.suffix.lower() != ".json":
@@ -418,6 +418,13 @@ class ConfigDocument:
             raise ValidationError(_t('配置文件必须保存在当前 auto_combat 目录内。')) from exc
         _doc_check_links(Path(path).absolute(), config_root if config_root is not None else parent,
                          translate=_t)
+        return destination
+
+    @staticmethod
+    def _destination(path, config_root=None, exclude=None, translate=None):
+        _t = translate or _plain_text
+        destination = ConfigDocument._scoped_path(path, config_root, translate=_t)
+        root = Path(config_root).resolve(strict=True) if config_root is not None else destination.parent
         excluded = destination if exclude is None else Path(exclude).absolute()
         excluded = excluded.parent.resolve(strict=True) / excluded.name
 
@@ -822,6 +829,7 @@ _PLUGIN_I18N = {
         "选择角色，可按英文名筛选。": "選擇角色，可依英文名稱篩選。",
         "旧 AR 条件已保留": "既有 AR 條件已保留",
         "助战 AR 筛选暂不可用": "助戰 AR 篩選暫不可用",
+        "新配置名称": "新設定名稱",
         "新配置（尚未保存）": "新配置（尚未儲存）",
         "● 未保存修改 ·": "● 未儲存變更 ·",
         "尚未绑定资源包": "尚未綁定資源包",
@@ -965,6 +973,7 @@ _PLUGIN_I18N = {
         "选择角色，可按英文名筛选。": "Select a character. Filter by English name.",
         "旧 AR 条件已保留": "Existing AR conditions preserved",
         "助战 AR 筛选暂不可用": "Support AR filtering unavailable",
+        "新配置名称": "New config name",
         "新配置（尚未保存）": "New config (not saved)",
         "● 未保存修改 ·": "● Unsaved changes ·",
         "尚未绑定资源包": "No resource pack linked",
@@ -1108,6 +1117,7 @@ _PLUGIN_I18N = {
         "选择角色，可按英文名筛选。": "キャラクターを選択します。英語名で絞り込めます。",
         "旧 AR 条件已保留": "既存の AR 条件を保持",
         "助战 AR 筛选暂不可用": "サポートの AR 絞り込みは現在利用できません",
+        "新配置名称": "新しい設定名",
         "新配置（尚未保存）": "新規設定（未保存）",
         "● 未保存修改 ·": "● 未保存の変更 ·",
         "尚未绑定资源包": "リソースパック未連携",
@@ -1714,14 +1724,13 @@ class ConfigEditorWidget(QWidget):
         if self._scope_blocked:
             raise ValidationError(self._t('请先切回原资源包，或放弃修改后打开当前资源包的配置。'))
 
-    def _check_path(self, path, directory=None, exclude=None):
+    def _check_path(self, path, directory=None):
         if directory is None:
             self._assert_scope()
             directory = self.data_dir
         if directory is None:
             raise ValidationError(self._t('当前没有可用的资源包。'))
-        return ConfigDocument._destination(Path(path).expanduser(),
-                                           config_root=directory, exclude=exclude, translate=self._t)
+        return ConfigDocument._scoped_path(Path(path).expanduser(), config_root=directory, translate=self._t)
 
     def _operation_state(self):
         active = active_bundle_root(self.context) if self.context is not None else None
@@ -1791,9 +1800,13 @@ class ConfigEditorWidget(QWidget):
         candidate = ConfigDocument.load(self._check_path(path, directory=directory), translate=self._t)
         if not self._confirm_scripted('open', candidate):
             return False
+        had_edits = check_unsaved and self._dirty
         if check_unsaved and not self._confirm_discard():
             return False
         self._check_operation(state)
+        # Save (including Save As from a draft) can replace the file we just read.
+        if had_edits and not self._dirty and self.document.source_path == candidate.source_path:
+            candidate = self.document
         if changing_bundle:
             self._follow_context()
         self.document = candidate
@@ -1823,7 +1836,7 @@ class ConfigEditorWidget(QWidget):
         return True
 
     def rename_file(self, path):
-        self.document.rename(self._check_path(path, exclude=self.document.source_path), config_root=self.data_dir)
+        self.document.rename(self._check_path(path), config_root=self.data_dir)
         self.status_label.setText(self._t('已重命名：{p0}', p0=self.document.source_path.name))
         self._refresh_file_label()
         self._refresh_config_files()
@@ -1877,9 +1890,15 @@ class ConfigEditorWidget(QWidget):
         state = self._operation_state()
         dialog = MessageBoxBase(self.window())
         dialog.viewLayout.addWidget(SubtitleLabel(self._t('重命名配置'), dialog))
+        dialog.widget.setMinimumWidth(400)
+        dialog.viewLayout.addSpacing(10)
+        dialog.viewLayout.addWidget(BodyLabel(self._t('新配置名称'), dialog))
         field = LineEdit(dialog)
-        field.setText(source.name)
+        field.setText(source.stem)
+        field.setClearButtonEnabled(True)
+        field.selectAll()
         dialog.viewLayout.addWidget(field)
+        field.setFocus()
         dialog.yesButton.setText(self._t('重命名'))
         dialog.cancelButton.setText(self._t('取消'))
         if not dialog.exec():
@@ -1887,8 +1906,8 @@ class ConfigEditorWidget(QWidget):
         name = field.text().strip()
         if not name:
             return False
-        if not name.lower().endswith('.json'):
-            name += '.json'
+        if name == source.stem or not name.lower().endswith('.json'):
+            name += source.suffix
         try:
             self._check_operation(state)
             if '/' in name or '\\' in name:
