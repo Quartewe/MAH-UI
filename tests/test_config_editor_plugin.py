@@ -1062,7 +1062,7 @@ def test_host_localizes_navigation_editor_controls_and_dynamic_text(
         "en_us": "Config Editor", "ja_jp": "設定エディター",
     }[context.language_code]
     assert plugin.meta.name == title == widget.windowTitle()
-    assert plugin.meta.description == table["编辑编队角色、AR 和助战顺序，保留原有战斗脚本"]
+    assert plugin.meta.description == table["编辑队伍、初始站位和作战回合"]
     assert manager.pop_pending_nav_entries() == [(plugin.meta.plugin_id, plugin)]
     assert context.tr("$配置编辑器", plugin.meta.i18n) == title
     for source, translated in table.items():
@@ -1252,6 +1252,188 @@ def load_editor_data(editor, data, name="team.json"):
     path = write_config(editor.data_dir / name, data)
     assert editor.load_file(path, check_unsaved=False)
     return path
+
+
+def test_combat_controls_update_one_document_and_preserve_readonly_preview(editor, battle_config, qt_app):
+    source = load_editor_data(editor, battle_config)
+    editor.resize(1084, 810)
+    editor.show()
+    editor.team_fold.click()
+    qt_app.processEvents()
+    card = editor.combat_card
+    assert not editor.rows[0].character_combo.isVisible()
+    assert card.workspace.isVisible() and card.board.focusPolicy() == Qt.NoFocus
+    first_step = card.step_bar.itemAt(0).widget()
+    assert isinstance(first_step, fluent.PrimaryPushButton)
+    assert any(type(button) is fluent.PushButton and button.text() == first_step.text()
+               for button in card.turn_editor.findChildren(fluent.PushButton))
+    assert card.phase_buttons["opening"].width() == pytest.approx(card.phase_buttons["loop"].width(), abs=1)
+    original = deepcopy(editor.document.to_dict())
+    QTest.mouseClick(card.board, Qt.LeftButton, pos=card.board._tile(0, 0).center())
+    card.phase_buttons["loop"].click()
+    assert not editor._dirty and card.board.selected is None and original == editor.document.to_dict()
+    card.fold.click()
+    assert not card.workspace.isVisible()
+    editor.team_fold.click()
+    assert editor.rows[0].character_combo.isVisible()
+    card.fold.click()
+    card.add_turn.click()
+    assert editor._dirty and card.active["loop"] == 1
+    card.actor.activated.emit(card.actor.findData(2))
+    move_right = next(b for b in card.turn_editor.findChildren(fluent.PushButton) if b.text() == "→ 右")
+    move_right.click()
+    card.step_bar.itemAt(0).widget().click()
+    card.earlier.click()
+    assert editor.document.to_dict()["fight"]["action"]["loop"]["0"] == {"char": 2, "action": ["R"]}
+    assert card.board.positions[2] == (2, 1)
+    qt_app.processEvents()
+    width, height = card.board.size().toTuple()
+    right_height = card.turn_editor.height()
+    stay = next(b for b in card.turn_editor.findChildren(fluent.PushButton) if b.text() == "· 原地")
+    for _ in range(24):
+        stay.click()
+    qt_app.processEvents()
+    assert card.board.size().toTuple() == (width, height)
+    assert card.turn_editor.height() > right_height
+    last_step = card.step_bar.itemAt(24).widget()
+    assert isinstance(last_step, fluent.PrimaryPushButton)
+    assert last_step.geometry().bottom() < card.step_bar.parentWidget().height()
+    card.later.click()
+    card.remove.click()
+    assert editor.document.to_dict() == original
+    card.phase_buttons["opening"].click()
+    card.step_bar.itemAt(0).widget().click()
+    assert "开场 01" in card.issue.text()
+    with pytest.raises(ValueError, match="开场 01"):
+        editor.save_file(source)
+    assert json.loads(source.read_text(encoding="utf-8")) == original
+    move_right.click()
+    expected = editor.document.to_dict()
+    assert editor.save_file(source) and editor.load_file(source)
+    assert editor.document.to_dict() == expected and not editor._dirty
+    card.mode_buttons[False].click()
+    assert not card.workspace.isVisible() and "fight" not in editor.document.to_dict()
+    card.mode_buttons[True].click()
+    assert editor.document.to_dict() == expected
+
+
+def test_formation_dialog_stages_grid_size_and_drag_until_apply(editor, editor_module, battle_config, qt_app, monkeypatch):
+    source = load_editor_data(editor, battle_config)
+    editor.resize(1084, 810)
+    editor.show()
+    editor.team_fold.click()
+    qt_app.processEvents()
+    card = editor.combat_card
+    before = editor.document.to_dict()
+
+    def size_only(dialog):
+        dialog.show()
+        qt_app.processEvents()
+        picker = dialog.sizes
+        title = dialog.findChild(fluent.SubtitleLabel)
+        assert picker.mapTo(dialog, QPoint()).x() == title.mapTo(dialog, QPoint()).x()
+        assert picker.width() >= 84 and picker.height() >= 36
+        board = dialog.board
+        assert abs(board.mapTo(dialog.widget, board.rect().center()).x() - dialog.widget.rect().center().x()) <= 1
+        picker.setCurrentIndex(picker.findData((3, 3)))
+        return 1
+
+    monkeypatch.setattr(editor_module._FormationDialog, "exec", size_only)
+    card.edit_formation.click()
+    assert card.field == (3, 3) and not editor._dirty and editor.document.to_dict() == before
+
+    def swap(dialog):
+        dialog.show()
+        qt_app.processEvents()
+        board = dialog.board
+        first, second = (board._tile(i, 0).center() for i in (0, 1))
+        grab_point = first - QPoint(7, 5)
+        crossed = board._tile(0, 1).center()
+        empty = board._tile(2, 0).center()
+        start_positions = board.positions.copy()
+        changes = []
+        board.positionChanged.connect(lambda: changes.append(board.positions.copy()))
+        source_color = board.grab().toImage().pixelColor(first)
+        QTest.mousePress(board, Qt.LeftButton, pos=grab_point)
+        QTest.mouseMove(board, crossed)
+        frame = board.grab().toImage()
+        assert board.cursor().shape() == Qt.ClosedHandCursor
+        assert frame.pixelColor(crossed + (first - grab_point)) == source_color
+        swap_preview = frame.pixelColor(first)
+        QTest.mouseMove(board, empty)
+        assert board.grab().toImage().pixelColor(first) != swap_preview
+        QTest.mouseMove(board, second)
+        assert board.positions == start_positions and changes == []
+        QTest.mouseRelease(board, Qt.LeftButton, pos=second)
+        assert board.positions == {**start_positions, 1: (1, 0), 2: (0, 0)}
+        assert changes == [board.positions]
+
+    def cancel_swap(dialog):
+        swap(dialog)
+        return 0
+
+    monkeypatch.setattr(editor_module._FormationDialog, "exec", cancel_swap)
+    card.edit_formation.click()
+    assert not editor._dirty and editor.document.to_dict() == before
+
+    def apply_swap(dialog):
+        swap(dialog)
+        return 1
+
+    monkeypatch.setattr(editor_module._FormationDialog, "exec", apply_swap)
+    card.edit_formation.click()
+    assert editor._dirty and editor.save_file(source)
+    assert editor.load_file(source)
+    assert card.field == (2, 3) and card.origin == (1, 0)
+    assert editor.document.to_dict()["fight"]["pos"] == {"1": [0, 0], "2": [-1, 0], "3": [-1, 1], "4": [0, 1]}
+
+
+@pytest.mark.parametrize("cancel", ["escape", "outside"])
+def test_cancel_formation_drag_then_click_to_place(editor, editor_module, battle_config, qt_app, cancel):
+    load_editor_data(editor, battle_config)
+    editor.resize(1084, 810)
+    editor.show()
+    initial = editor.document.combat.positions()
+    dialog = editor_module._FormationDialog(editor, initial, (2, 5))
+    dialog.show()
+    qt_app.processEvents()
+    assert dialog.isVisible()
+    board = dialog.board
+    first = board._tile(0, 0).center()
+    empty = board._tile(4, 0).center()
+    QTest.mousePress(board, Qt.LeftButton, pos=first)
+    QTest.mouseMove(board, empty)
+    assert board.cursor().shape() == Qt.ClosedHandCursor
+    if cancel == "escape":
+        QTest.keyClick(board, Qt.Key_Escape)
+        QTest.mouseRelease(board, Qt.LeftButton, pos=empty)
+    else:
+        QTest.mouseRelease(board, Qt.LeftButton, pos=QPoint(-10, first.y()))
+    assert dialog.isVisible() and board.positions == initial
+    assert board.selected is None and board.cursor().shape() != Qt.ClosedHandCursor
+
+    QTest.mousePress(board, Qt.LeftButton, pos=first)
+    jitter = first + QPoint(max(0, QApplication.startDragDistance() - 1), 0)
+    QTest.mouseMove(board, jitter)
+    assert board.cursor().shape() != Qt.ClosedHandCursor
+    QTest.mouseRelease(board, Qt.LeftButton, pos=jitter)
+    assert board.selected == 1
+    QTest.mouseClick(board, Qt.LeftButton, pos=empty)
+    assert board.positions == {**initial, 1: (4, 0)}
+    assert not editor._dirty and editor.document.combat.positions() == initial
+    dialog.reject()
+
+
+def test_unsupported_combat_shows_location_and_still_allows_team_edit(editor, battle_config):
+    battle_config["fight"]["action"]["loop"]["0"]["action"] = ["future"]
+    path = load_editor_data(editor, battle_config)
+    card = editor.combat_card
+    assert card.summary.text() == "原脚本（只读）" and "循环 01" in card.issue.text()
+    assert all(not button.isEnabled() and not button.isChecked() for button in card.mode_buttons.values())
+    assert editor.rows[0].ar_combo.isEnabled()
+    editor._ar_changed(1, editor.catalog.find_ar("ar_moritaka_horkeukamui"))
+    assert editor.save_file(path)
+    assert json.loads(path.read_text(encoding="utf-8"))["fight"] == battle_config["fight"]
 
 
 def test_editor_has_no_support_filter_entry_or_editing_api(editor, battle_config):
@@ -1460,12 +1642,9 @@ def test_team_list_theme_follows_fluent_theme_with_a_light_native_palette(
         native_palette = QPalette(widget.palette())
         native_palette.setColor(QPalette.Window, QColor("#efefef"))
         widget.setPalette(native_palette)
-        scroll = widget.team_card.findChild(
-            fluent.ScrollArea, "", Qt.FindDirectChildrenOnly,
-        )
-        assert scroll is not None
-        contents = scroll.widget()
         first_card = widget.rows[0].role_label.parentWidget()
+        contents = first_card.parentWidget()
+        assert widget.page_scroll.widget().isAncestorOf(contents)
         for theme in themes:
             palette = QPalette(host.palette())
             palette.setColor(
@@ -1804,6 +1983,27 @@ def test_switching_bundle_during_script_save_confirmation_cannot_write(
     assert widget.document is current and widget.document.to_dict() == pending
     assert source.read_bytes() == original and widget.document.source_path == source
     assert widget._dirty and not (bundles[1] / "data/auto_combat").exists()
+
+
+def test_switching_bundle_during_formation_edit_rejects_stale_result(
+        context_editor, editor_module, battle_config, monkeypatch):
+    widget, state, bus, bundles = context_editor
+    source = load_editor_data(widget, battle_config)
+    widget._ar_changed(1, widget.catalog.find_ar("ar_moritaka_horkeukamui"))
+    before = widget.document.to_dict()
+    original = source.read_bytes()
+
+    def switch_while_editing(dialog):
+        dialog.board.positions[1], dialog.board.positions[2] = dialog.board.positions[2], dialog.board.positions[1]
+        state["bundle"] = bundles[1]
+        bus.config_changed.emit()
+        return 1
+
+    monkeypatch.setattr(editor_module._FormationDialog, "exec", switch_while_editing)
+    widget.combat_card.edit_formation.click()
+    assert widget.document.to_dict() == before and source.read_bytes() == original
+    assert widget._dirty and not widget.combat_card.isEnabled()
+    assert "已取消本次操作" in widget.status_label.text()
 
 
 @pytest.mark.parametrize("highlighted_row", [0, 1])

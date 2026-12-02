@@ -6,17 +6,18 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt
-from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QListWidgetItem, QSizePolicy,
     QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
     BodyLabel, CaptionLabel, ComboBox, DropDownPushButton, FluentIcon as FIF,
-    Flyout, FlyoutViewBase, IconWidget, LineEdit, ListWidget, MessageBox, MessageBoxBase,
+    FlowLayout, Flyout, FlyoutViewBase, IconWidget, LineEdit, ListWidget, MessageBox, MessageBoxBase,
     PrimaryPushButton, PushButton, ScrollArea, SearchLineEdit, SimpleCardWidget,
-    StrongBodyLabel, SubtitleLabel, ToolButton, ToolTipFilter,
+    StrongBodyLabel, SubtitleLabel, TogglePushButton, ToolButton, ToolTipFilter,
+    TransparentPushButton, isDarkTheme, themeColor,
 )
 
 
@@ -85,8 +86,7 @@ _doc_new_sentinel = object()
 
 
 _MOVES = {"L": (-1, 0), "U": (0, -1), "S": (0, 0), "D": (0, 1), "R": (1, 0)}
-
-
+_BOARD_SIZES = ((2, 3), (3, 3), (2, 5), (3, 5))
 def _place_slot(positions, slot, destination):
     """Move one slot, exchanging positions when the destination is occupied."""
     for other, point in positions.items():
@@ -1086,7 +1086,6 @@ _PLUGIN_I18N = {
         "此操作将清除原成员的以下附加条件：": "此操作將清除原成員的以下附加條件：",
         "是否继续？": "是否繼續？",
         "清除条件并继续": "清除條件並繼續",
-        "此配置包含战斗中的位置和动作脚本，不建议使用此编辑器修改。\n调整队伍或顺序后，原脚本可能不再适用。脚本内容会原样保留。": "此配置包含戰鬥中的位置和動作腳本，不建議使用此編輯器修改。\n調整隊伍或順序後，原腳本可能不再適用。腳本內容會原樣保留。",
         "战斗脚本提醒": "戰鬥腳本提醒",
         "仍然打开": "仍然開啟",
         "仍然保存": "仍然儲存",
@@ -1114,8 +1113,33 @@ _PLUGIN_I18N = {
         "这里只填写文件名；如需更换子文件夹，请使用另存为。": "此處只填寫檔案名稱；如需更換子資料夾，請使用另存新檔。",
         "无法重命名": "無法重新命名",
         "资源包已切换，当前未保存的编辑内容仍保留。请切回原资源包保存，或新建／打开配置并放弃这些修改。": "資源包已切換，目前未儲存的編輯內容仍保留。請切回原資源包儲存，或新增／開啟配置並捨棄這些變更。",
+        "作战": "作戰",
+        "官方自动": "遊戲自動戰鬥",
+        "自定义作战": "自訂作戰",
         "开场": "開場",
         "循环": "循環",
+        "站位预览": "站位預覽",
+        "初始站位": "初始站位",
+        "编辑初始站位": "編輯初始站位",
+        "网格尺寸": "網格尺寸",
+        "↑ 敌方": "↑ 敵方",
+        "应用": "套用",
+        "回合编排": "回合編排",
+        "加回合": "新增回合",
+        "行动角色": "行動角色",
+        "回合前移": "回合前移",
+        "回合后移": "回合後移",
+        "删除回合": "刪除回合",
+        "动作顺序": "動作順序",
+        "← 左": "← 左",
+        "↑ 上": "↑ 上",
+        "· 原地": "· 原地",
+        "↓ 下": "↓ 下",
+        "→ 右": "→ 右",
+        "空槽": "空槽",
+        "开场 {p0} 回合 · 循环 {p1} 回合": "開場 {p0} 回合 · 循環 {p1} 回合",
+        "{p0} 执行后 · {p1} 号位 {p2}": "{p0} 執行後 · {p1} 號位 {p2}",
+        "移除第 {p0} 个动作": "移除第 {p0} 個動作",
         "{p0} 含有无法编辑的作战数据，原脚本会保留。": "{p0} 含有無法編輯的作戰資料，會保留原腳本。",
         "{p0} 的 {p1} 号位已空，请改选角色。": "{p0} 的 {p1} 號位已空，請改選角色。",
         "{p0} 还没有动作。": "{p0} 還沒有動作。",
@@ -1123,8 +1147,10 @@ _PLUGIN_I18N = {
         "站位必须覆盖当前首发槽位。": "站位必須涵蓋目前的先發槽位。",
         "请先切换到自定义作战。": "請先切換到自訂作戰。",
         "请选择首发槽位中的行动角色。": "請選擇先發槽位中的行動角色。",
+        "请先把边缘的角色移入新网格，再缩小场地。": "請先將邊緣的角色移入新網格，再縮小場地。",
         "自定义作战至少需要一个开场或循环回合。": "自訂作戰至少需要一個開場或循環回合。",
-        "编辑编队角色、AR 和助战顺序，保留原有战斗脚本": "編輯編隊角色、AR 和助戰順序，保留原有戰鬥腳本"
+        "编辑队伍、初始站位和作战回合": "編輯隊伍、初始站位和作戰回合",
+        "原脚本（只读）": "原腳本（唯讀）",
     },
     "en_us": {
         "JSON 中存在重复字段：{p0}": "Duplicate field in JSON: {p0}",
@@ -1238,7 +1264,6 @@ _PLUGIN_I18N = {
         "此操作将清除原成员的以下附加条件：": "This will clear the following conditions from the previous member:",
         "是否继续？": "Continue?",
         "清除条件并继续": "Clear Conditions and Continue",
-        "此配置包含战斗中的位置和动作脚本，不建议使用此编辑器修改。\n调整队伍或顺序后，原脚本可能不再适用。脚本内容会原样保留。": "This config includes in-battle position and action scripts. Editing it with this editor is not recommended.\nChanging the team or its order may make the original scripts unsuitable. Script contents will be preserved.",
         "战斗脚本提醒": "Battle Script Notice",
         "仍然打开": "Open Anyway",
         "仍然保存": "Save Anyway",
@@ -1266,8 +1291,33 @@ _PLUGIN_I18N = {
         "这里只填写文件名；如需更换子文件夹，请使用另存为。": "Enter only a filename here. To change subfolders, use Save As.",
         "无法重命名": "Cannot Rename",
         "资源包已切换，当前未保存的编辑内容仍保留。请切回原资源包保存，或新建／打开配置并放弃这些修改。": "The resource pack has changed. Your unsaved edits are still kept. Switch back to save, or create/open a config and discard these changes.",
+        "作战": "Combat",
+        "官方自动": "In-game auto",
+        "自定义作战": "Custom combat",
         "开场": "Opening",
         "循环": "Loop",
+        "站位预览": "Position preview",
+        "初始站位": "Initial positions",
+        "编辑初始站位": "Edit initial positions",
+        "网格尺寸": "Grid size",
+        "↑ 敌方": "↑ Enemy",
+        "应用": "Apply",
+        "回合编排": "Turn sequence",
+        "加回合": "Add turn",
+        "行动角色": "Acting character",
+        "回合前移": "Move turn earlier",
+        "回合后移": "Move turn later",
+        "删除回合": "Delete turn",
+        "动作顺序": "Move sequence",
+        "← 左": "← Left",
+        "↑ 上": "↑ Up",
+        "· 原地": "· Stay",
+        "↓ 下": "↓ Down",
+        "→ 右": "→ Right",
+        "空槽": "Empty slot",
+        "开场 {p0} 回合 · 循环 {p1} 回合": "Opening: {p0} turns · Loop: {p1} turns",
+        "{p0} 执行后 · {p1} 号位 {p2}": "After {p0} · Slot {p1} {p2}",
+        "移除第 {p0} 个动作": "Remove move {p0}",
         "{p0} 含有无法编辑的作战数据，原脚本会保留。": "Unsupported combat data at {p0}. The original script will be preserved.",
         "{p0} 的 {p1} 号位已空，请改选角色。": "Slot {p1} is empty in {p0}. Choose another character.",
         "{p0} 还没有动作。": "{p0} has no moves yet.",
@@ -1275,8 +1325,10 @@ _PLUGIN_I18N = {
         "站位必须覆盖当前首发槽位。": "Set a position for every starting slot.",
         "请先切换到自定义作战。": "Switch to custom combat first.",
         "请选择首发槽位中的行动角色。": "Choose an acting character from the starting lineup.",
+        "请先把边缘的角色移入新网格，再缩小场地。": "Move the characters inside the smaller grid before resizing.",
         "自定义作战至少需要一个开场或循环回合。": "Add at least one opening or loop turn for custom combat.",
-        "编辑编队角色、AR 和助战顺序，保留原有战斗脚本": "Edit team characters, AR, and Support order while preserving existing battle scripts"
+        "编辑队伍、初始站位和作战回合": "Edit the team, initial positions and combat turns",
+        "原脚本（只读）": "Original script (read-only)",
     },
     "ja_jp": {
         "JSON 中存在重复字段：{p0}": "JSON に重複したフィールドがあります：{p0}",
@@ -1390,7 +1442,6 @@ _PLUGIN_I18N = {
         "此操作将清除原成员的以下附加条件：": "元のメンバーの以下の追加条件を解除します：",
         "是否继续？": "続行しますか？",
         "清除条件并继续": "条件を解除して続行",
-        "此配置包含战斗中的位置和动作脚本，不建议使用此编辑器修改。\n调整队伍或顺序后，原脚本可能不再适用。脚本内容会原样保留。": "この設定には戦闘中の位置や動作のスクリプトが含まれているため、このエディターでの変更は推奨しません。\nチームや順序を変更すると、元のスクリプトが適切に動作しなくなる可能性があります。スクリプトの内容はそのまま保持されます。",
         "战斗脚本提醒": "戦闘スクリプトについて",
         "仍然打开": "そのまま開く",
         "仍然保存": "そのまま保存",
@@ -1418,8 +1469,33 @@ _PLUGIN_I18N = {
         "这里只填写文件名；如需更换子文件夹，请使用另存为。": "ここにはファイル名のみを入力してください。サブフォルダーを変更する場合は、「名前を付けて保存」を使用してください。",
         "无法重命名": "名前を変更できません",
         "资源包已切换，当前未保存的编辑内容仍保留。请切回原资源包保存，或新建／打开配置并放弃这些修改。": "リソースパックが切り替わりました。現在の未保存の編集内容は保持されています。元のリソースパックに戻して保存するか、設定を新規作成または開いて、これらの変更を破棄してください。",
+        "作战": "戦闘",
+        "官方自动": "ゲーム内オート",
+        "自定义作战": "カスタム戦闘",
         "开场": "開幕",
         "循环": "ループ",
+        "站位预览": "配置プレビュー",
+        "初始站位": "初期配置",
+        "编辑初始站位": "初期配置を編集",
+        "网格尺寸": "マス目のサイズ",
+        "↑ 敌方": "↑ 敵側",
+        "应用": "適用",
+        "回合编排": "ターン編集",
+        "加回合": "ターンを追加",
+        "行动角色": "操作キャラ",
+        "回合前移": "ターンを前へ",
+        "回合后移": "ターンを後ろへ",
+        "删除回合": "ターンを削除",
+        "动作顺序": "移動順",
+        "← 左": "← 左",
+        "↑ 上": "↑ 上",
+        "· 原地": "· その場",
+        "↓ 下": "↓ 下",
+        "→ 右": "→ 右",
+        "空槽": "空き枠",
+        "开场 {p0} 回合 · 循环 {p1} 回合": "開幕 {p0} ターン · ループ {p1} ターン",
+        "{p0} 执行后 · {p1} 号位 {p2}": "{p0} 終了後 · {p1} 枠 {p2}",
+        "移除第 {p0} 个动作": "{p0} 番目の移動を削除",
         "{p0} 含有无法编辑的作战数据，原脚本会保留。": "{p0} に編集できない戦闘データがあります。元のスクリプトを保持します。",
         "{p0} 的 {p1} 号位已空，请改选角色。": "{p0} の {p1} 枠が空です。別のキャラを選んでください。",
         "{p0} 还没有动作。": "{p0} に移動が設定されていません。",
@@ -1427,8 +1503,10 @@ _PLUGIN_I18N = {
         "站位必须覆盖当前首发槽位。": "すべてのスタメン枠に位置を設定してください。",
         "请先切换到自定义作战。": "先にカスタム戦闘に切り替えてください。",
         "请选择首发槽位中的行动角色。": "スタメンから操作キャラを選んでください。",
+        "请先把边缘的角色移入新网格，再缩小场地。": "盤面を縮小する前に、範囲外になるキャラを内側に移動してください。",
         "自定义作战至少需要一个开场或循环回合。": "カスタム戦闘には開幕またはループのターンが必要です。",
-        "编辑编队角色、AR 和助战顺序，保留原有战斗脚本": "チームのキャラクター、AR、サポートの順序を編集し、既存の戦闘スクリプトを保持します"
+        "编辑队伍、初始站位和作战回合": "チーム、初期配置、戦闘ターンを編集",
+        "原脚本（只读）": "元のスクリプト（読み取り専用）",
     }
 }
 _PLUGIN_I18N['zh_cn'] = {source: source for source in _PLUGIN_I18N['en_us']}
@@ -1452,6 +1530,623 @@ class _PickerButton(DropDownPushButton):
             event.accept()
         else:
             super().keyPressEvent(event)
+
+
+def _fold_button(text, parent):
+    button = TransparentPushButton(FIF.ARROW_DOWN, text, parent)
+    button.setCheckable(True)
+    button.setChecked(True)
+    button.toggled.connect(lambda opened: button.setIcon(FIF.ARROW_DOWN if opened else FIF.CHEVRON_RIGHT))
+    return button
+
+
+def _board_frame(positions):
+    """Find a display origin for relative positions, including negative coordinates."""
+    xs = [x for x, _ in positions.values()] or [0]
+    ys = [y for _, y in positions.values()] or [0]
+    rows, cols = max(ys) - min(ys) + 1, max(xs) - min(xs) + 1
+    size = next((s for s in _BOARD_SIZES if s[0] >= rows and s[1] >= cols),
+                (max(rows, 2), max(cols, 3)))
+    return size, (-min(xs), -min(ys))
+
+
+def _board_axis(length, occupied):
+    # Keep long excursions visible without allocating every intervening empty tile.
+    axis = []
+    for point in sorted({0, length - 1, *occupied}):
+        if axis:
+            previous = axis[-1]
+            if point - previous > 4:
+                axis.append(None)
+            else:
+                axis.extend(range(previous + 1, point))
+        axis.append(point)
+    return axis
+
+
+class _PositionBoard(QWidget):
+    """Square tiles sized by column width. Only the formation dialog accepts input."""
+
+    positionChanged = Signal()
+
+    def __init__(self, editor, editable=False):
+        super().__init__(editor)
+        self.editor = editor
+        self.editable = editable
+        self.positions = {}
+        self.axes = ([0, 1, 2], [0, 1])
+        self.field = (2, 3)
+        self.icons = {}
+        self.selected = None
+        self._press_slot = None
+        self._press_pos = None
+        self._drag_pos = None
+        self._cursor = (0, 0)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setFocusPolicy(Qt.StrongFocus if editable else Qt.NoFocus)
+        self.setAccessibleName(editor._t('初始站位') if editable else editor._t('站位预览'))
+
+    def display(self, positions, size):
+        self.positions = dict(positions)
+        self.field = size
+        rows, cols = size
+        self.axes = (_board_axis(cols, (p[0] for p in positions.values())),
+                     _board_axis(rows, (p[1] for p in positions.values())))
+        self.icons = {}
+        for slot in positions:
+            option = self.editor._character_option(self.editor.document.get_slot(slot))
+            if option:
+                self.icons[slot] = self.editor._icon(option.image_path, 160)
+        self.selected = None
+        self._clear_press()
+        self._cursor = (0, 0)
+        self._fit_height()
+        self.update()
+
+    def _tile_size(self):
+        cols = len(self.axes[0])
+        return max(1, (self.width() - 16 - 4 * (cols - 1)) // cols)
+
+    def _tile(self, col, row):
+        side = self._tile_size()
+        return QRect(8 + col * (side + 4), 28 + row * (side + 4), side, side)
+
+    def _fit_height(self):
+        self.setFixedHeight(32 + len(self.axes[1]) * (self._tile_size() + 4))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_height()
+
+    def _paint_piece(self, painter, rect, slot, opacity=1.0):
+        painter.save()
+        painter.setOpacity(opacity)
+        icon = self.icons.get(slot)
+        if icon and not icon.isNull():
+            icon.paint(painter, rect.adjusted(2, 2, -2, -2))
+        badge = QRect(rect.left() + 3, rect.bottom() - 19, 19, 17)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(24, 38, 40, 225))
+        painter.drawRoundedRect(badge, 3, 3)
+        painter.setPen(Qt.white)
+        painter.drawText(badge, Qt.AlignCenter, str(slot))
+        painter.restore()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        dark, accent = isDarkTheme(), themeColor()
+        ink = QColor("white" if dark else "#162425")
+        fill = QColor(accent)
+        fill.setAlpha(32 if dark else 18)
+        border = QColor(accent)
+        border.setAlpha(150 if dark else 105)
+        shell = QColor(accent)
+        shell.setAlpha(24 if dark else 13)
+        painter.setBrush(shell)
+        painter.setPen(border)
+        painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 8, 8)
+        direction = self.editor._t('↑ 敌方')
+        middle = self.width() // 2
+        half_label = painter.fontMetrics().horizontalAdvance(direction) // 2 + 8
+        painter.drawLine(9, 14, middle - half_label, 14)
+        painter.drawLine(middle + half_label, 14, self.width() - 9, 14)
+        painter.setPen(ink)
+        painter.drawText(QRect(0, 1, self.width(), 26), Qt.AlignCenter, direction)
+        occupied = {point: n for n, point in self.positions.items()}
+        dragged = self._press_slot if self._drag_pos is not None else None
+        target = self._hit(self._drag_pos) if dragged is not None else None
+        floating = None
+        xs, ys = self.axes
+        for row, y in enumerate(ys):
+            for col, x in enumerate(xs):
+                rect = self._tile(col, row).adjusted(1, 1, -1, -1)
+                if x is None or y is None:
+                    painter.setPen(ink)
+                    painter.drawText(rect, Qt.AlignCenter, "⋯" if x is None else "⋮")
+                    continue
+                cell = (x, y)
+                slot = occupied.get(cell)
+                source = dragged is not None and slot == dragged
+                destination = cell == target and not source
+                outside = not (0 <= x < self.field[1] and 0 <= y < self.field[0])
+                focused = self.editable and dragged is None and self.hasFocus() and self._cursor == (col, row)
+                highlighted = focused or (slot is not None and slot == self.selected)
+                pen = QPen(accent if highlighted else border, 2 if highlighted else 1)
+                if outside or source:
+                    pen.setStyle(Qt.DashLine)
+                painter.setPen(pen)
+                painter.setBrush(fill)
+                painter.drawRoundedRect(rect, 5, 5)
+                if source:
+                    floating = rect.translated(self._drag_pos - self._press_pos)
+                    replacement = occupied.get(target)
+                    if replacement is not None and replacement != dragged:
+                        self._paint_piece(painter, rect, replacement, 0.55)
+                    else:
+                        self._paint_piece(painter, rect, dragged, 0.18)
+                elif slot:
+                    self._paint_piece(painter, rect, slot, 0.42 if destination else 1.0)
+                elif self.editable:
+                    painter.setPen(border)
+                    painter.drawText(rect, Qt.AlignCenter, "+")
+                if destination:
+                    painter.setBrush(Qt.NoBrush)
+                    painter.setPen(QPen(accent, 3))
+                    painter.drawRoundedRect(rect.adjusted(-1, -1, 1, 1), 5, 5)
+        if floating is not None:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 60))
+            painter.drawRoundedRect(floating.translated(1, 2), 5, 5)
+            painter.setPen(QPen(accent, 1))
+            painter.setBrush(QColor("#273237" if dark else "#f5fafa"))
+            painter.drawRoundedRect(floating, 5, 5)
+            self._paint_piece(painter, floating, dragged)
+        painter.end()
+
+    def _hit(self, point):
+        for row, y in enumerate(self.axes[1]):
+            for col, x in enumerate(self.axes[0]):
+                if x is not None and y is not None and self._tile(col, row).contains(point):
+                    return x, y
+        return None
+
+    def _occupant(self, point):
+        return next((n for n, pos in self.positions.items() if pos == point), None)
+
+    def _activate(self, point, dragged=None):
+        slot = dragged or self.selected
+        if slot:
+            self.selected = None
+            if self.positions[slot] != point:
+                _place_slot(self.positions, slot, point)
+                self.positionChanged.emit()
+        else:
+            self.selected = self._occupant(point)
+        self.update()
+
+    def _clear_press(self):
+        if self._drag_pos is not None:
+            self.unsetCursor()
+            self.update()
+        self._press_slot = self._press_pos = self._drag_pos = None
+
+    def _past_drag_threshold(self, pos):
+        return (self._press_slot is not None
+                and (pos - self._press_pos).manhattanLength() >= QApplication.startDragDistance())
+
+    def mousePressEvent(self, event):
+        if self.editable and event.button() == Qt.LeftButton:
+            self.setFocus(Qt.MouseFocusReason)
+            self._press_pos = event.position().toPoint()
+            self._press_slot = self._occupant(self._hit(self._press_pos))
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._press_slot is None or not (event.buttons() & Qt.LeftButton):
+            return super().mouseMoveEvent(event)
+        pos = event.position().toPoint()
+        if self._drag_pos is None:
+            if not self._past_drag_threshold(pos):
+                return
+            self.selected = None
+            self.setCursor(Qt.ClosedHandCursor)
+        self._drag_pos = pos
+        self.update()
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if not self.editable or event.button() != Qt.LeftButton:
+            return super().mouseReleaseEvent(event)
+        if self._press_pos is not None:
+            pos = event.position().toPoint()
+            point = self._hit(pos)
+            start = self._hit(self._press_pos)
+            dragged = self._press_slot if self._drag_pos is not None or self._past_drag_threshold(pos) else None
+            self._clear_press()
+            if point is not None and (dragged is not None or point == start):
+                self._cursor = self.axes[0].index(point[0]), self.axes[1].index(point[1])
+                self._activate(point, dragged)
+        event.accept()
+
+    def focusOutEvent(self, event):
+        self._clear_press()
+        super().focusOutEvent(event)
+
+    def keyPressEvent(self, event):
+        if self.editable:
+            if self._press_pos is not None:
+                if event.key() == Qt.Key_Escape:
+                    self._clear_press()
+                event.accept()
+                return
+            col, row = self._cursor
+            xs, ys = self.axes
+            if event.key() in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+                if xs[col] is not None and ys[row] is not None:
+                    self._activate((xs[col], ys[row]))
+                return
+            arrows = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
+            if event.key() in arrows:
+                dx, dy = arrows[event.key()]
+                self._cursor = (min(max(col + dx, 0), len(xs) - 1), min(max(row + dy, 0), len(ys) - 1))
+                self.update()
+                return
+        super().keyPressEvent(event)
+
+
+class _FormationDialog(MessageBoxBase):
+    def __init__(self, editor, positions, size):
+        super().__init__(editor.window())
+        self._t = editor._t
+        self.field = size
+        self.widget.setMinimumWidth(min(450, editor.window().width()))
+        self.viewLayout.addWidget(SubtitleLabel(self._t('编辑初始站位'), self))
+        self.sizes = ComboBox(self)
+        self.sizes.setMinimumSize(84, 36)
+        self.sizes.setAccessibleName(self._t('网格尺寸'))
+        for rows, cols in dict.fromkeys((*_BOARD_SIZES, size)):
+            self.sizes.addItem(f"{rows} × {cols}", userData=(rows, cols))
+        self.sizes.setCurrentIndex(self.sizes.findData(size))
+        self.viewLayout.addWidget(self.sizes, 0, Qt.AlignLeft)
+        self.board = _PositionBoard(editor, editable=True)
+        self._display_board(positions)
+        self.viewLayout.addWidget(self.board, 0, Qt.AlignHCenter)
+        self.issue = CaptionLabel(self)
+        self.issue.setWordWrap(True)
+        self.issue.hide()
+        self.board.positionChanged.connect(self.issue.hide)
+        self.viewLayout.addWidget(self.issue)
+        self.sizes.currentIndexChanged.connect(self._resize_field)
+        self.yesButton.setText(self._t('应用'))
+        self.cancelButton.setText(self._t('取消'))
+        self.buttonLayout.removeWidget(self.yesButton)
+        self.buttonLayout.removeWidget(self.cancelButton)
+        self.buttonLayout.addStretch()
+        self.buttonLayout.addWidget(self.cancelButton)
+        self.buttonLayout.addWidget(self.yesButton)
+
+    def _display_board(self, positions):
+        self.board.display(positions, self.field)
+        xs, ys = self.board.axes
+        available = max(96, self.parentWidget().height() - 242)
+        side = max(8, (available - 32) // len(ys) - 4)
+        self.board.setFixedWidth(min(330, 12 + (side + 4) * len(xs)))
+
+    def _resize_field(self, index):
+        rows, cols = self.sizes.itemData(index)
+        if any(x >= cols or y >= rows for x, y in self.board.positions.values()):
+            self.sizes.blockSignals(True)
+            self.sizes.setCurrentIndex(self.sizes.findData(self.field))
+            self.sizes.blockSignals(False)
+            self.issue.setText(self._t('请先把边缘的角色移入新网格，再缩小场地。'))
+            self.issue.show()
+            return
+        self.issue.hide()
+        self.field = (rows, cols)
+        self._display_board(self.board.positions)
+
+
+class _CombatEditor(SimpleCardWidget):
+    def __init__(self, editor):
+        super().__init__(editor)
+        self.editor = editor
+        self._t = editor._t
+        self.plan = None
+        self.phase = "opening"
+        self.active = {"opening": 0, "loop": 0}
+        self.field = _BOARD_SIZES[0]
+        self.origin = (0, 0)
+        self.directions = {
+            "L": self._t('← 左'), "U": self._t('↑ 上'), "S": self._t('· 原地'),
+            "D": self._t('↓ 下'), "R": self._t('→ 右'),
+        }
+
+        card = QVBoxLayout(self)
+        card.setContentsMargins(16, 14, 16, 14)
+        heading = QHBoxLayout()
+        self.fold = _fold_button(self._t('作战'), self)
+        heading.addWidget(self.fold)
+        heading.addStretch()
+        self.summary = CaptionLabel(self)
+        heading.addWidget(self.summary)
+        card.addLayout(heading)
+        self.body = QWidget(self)
+        card.addWidget(self.body)
+        self.fold.toggled.connect(self.body.setVisible)
+        content = QVBoxLayout(self.body)
+        content.setContentsMargins(0, 0, 0, 0)
+        modes = QHBoxLayout()
+        self.mode_buttons = {}
+        for enabled, label in ((False, self._t('官方自动')), (True, self._t('自定义作战'))):
+            button = TogglePushButton(label, self)
+            button.clicked.connect(lambda checked, mode=enabled: self._set_mode(mode))
+            modes.addWidget(button)
+            self.mode_buttons[enabled] = button
+        modes.addStretch()
+        content.addLayout(modes)
+        self.workspace = None
+        self.issue = CaptionLabel(self)
+        self.issue.setWordWrap(True)
+        content.addWidget(self.issue)
+
+    def _build_workspace(self):
+        editor = self.editor
+        self.workspace = QWidget(self.body)
+        self.body.layout().insertWidget(1, self.workspace)
+        columns = QHBoxLayout(self.workspace)
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(18)
+
+        left = QVBoxLayout()
+        left.setAlignment(Qt.AlignTop)
+        board_header = QHBoxLayout()
+        board_header.addWidget(StrongBodyLabel(self._t('站位预览'), self))
+        board_header.addStretch()
+        self.edit_formation = PushButton(self._t('编辑初始站位'), self)
+        self.edit_formation.clicked.connect(self._edit_formation)
+        board_header.addWidget(self.edit_formation)
+        left.addLayout(board_header)
+        self.board = _PositionBoard(editor)
+        left.addWidget(self.board)
+        self.result = CaptionLabel(self)
+        self.result.setWordWrap(True)
+        left.addWidget(self.result)
+        columns.addLayout(left, 1)
+
+        right = QVBoxLayout()
+        right.setAlignment(Qt.AlignTop)
+        columns.addLayout(right, 2)
+        right.addWidget(StrongBodyLabel(self._t('回合编排'), self))
+        phases = QHBoxLayout()
+        self.phase_buttons = {}
+        self.phase_names = {"opening": self._t('开场'), "loop": self._t('循环')}
+        for phase, name in self.phase_names.items():
+            button = TogglePushButton(name, self)
+            button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            button.clicked.connect(lambda checked, value=phase: self._select_phase(value))
+            phases.addWidget(button, 1)
+            self.phase_buttons[phase] = button
+        right.addLayout(phases)
+        self.turn_bar = self._flow(right)
+        self.add_turn = PushButton(FIF.ADD, self._t('加回合'), self)
+        self.add_turn.clicked.connect(self._add_turn)
+        self.turn_bar.addWidget(self.add_turn)
+        self.turn_editor = SimpleCardWidget(self)
+        right.addWidget(self.turn_editor)
+        editing = QVBoxLayout(self.turn_editor)
+        toolbar = QHBoxLayout()
+        toolbar.addWidget(BodyLabel(self._t('行动角色'), self))
+        self.actor = ComboBox(self)
+        self.actor.setAccessibleName(self._t('行动角色'))
+        self.actor.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.actor.activated.connect(self._set_actor)
+        toolbar.addWidget(self.actor, 1)
+        self.earlier = ToolButton(FIF.UP, self)
+        self.later = ToolButton(FIF.DOWN, self)
+        self.remove = ToolButton(FIF.DELETE, self)
+        for button, label, callback in ((self.earlier, self._t('回合前移'), lambda: self._move_turn(-1)),
+                                        (self.later, self._t('回合后移'), lambda: self._move_turn(1)),
+                                        (self.remove, self._t('删除回合'), self._remove_turn)):
+            editor._tooltip(button, label)
+            button.setAccessibleName(label)
+            button.clicked.connect(callback)
+            toolbar.addWidget(button)
+        editing.addLayout(toolbar)
+        editing.addWidget(CaptionLabel(self._t('动作顺序'), self))
+        self.step_bar = self._flow(editing)
+        directions = self._flow(editing)
+        for key, label in self.directions.items():
+            button = PushButton(label, self)
+            button.clicked.connect(lambda checked, step=key: self._edit_step(step))
+            directions.addWidget(button)
+
+    def _flow(self, layout):
+        row = QWidget(self)
+        flow = FlowLayout(row)
+        flow.setContentsMargins(0, 0, 0, 0)
+        flow.setHorizontalSpacing(4)
+        flow.setVerticalSpacing(4)
+        layout.addWidget(row)
+        return flow
+
+    def _set_mode(self, enabled):
+        if enabled != self.plan.enabled:
+            self._apply(self.plan.set_enabled, enabled, min(4, self.editor.document.member_count))
+        else:
+            self.mode_buttons[enabled].setChecked(True)
+
+    def _select_phase(self, phase):
+        self.phase = phase
+        self.refresh()
+
+    def _select_turn(self, index):
+        self.active[self.phase] = index
+        self.refresh()
+
+    def _apply(self, operation, *args, select=None):
+        try:
+            self.editor._assert_scope()
+            operation(*args)
+            if select is not None:
+                self.active[self.phase] = select
+            self.editor._changed(team_changed=False)
+        except ValidationError as error:
+            self.editor.status_label.setText(str(error))
+            self.refresh()
+
+    def _add_turn(self):
+        turns = self.plan.turns[self.phase]
+        slot = int(turns[-1]["char"]) if turns else 1
+        if slot not in self.plan.positions():
+            slot = 1
+        self._apply(self.plan.add_turn, self.phase, slot, select=len(turns))
+
+    def _move_turn(self, delta):
+        index = self.active[self.phase]
+        self._apply(self.plan.move_turn, self.phase, index, index + delta, select=index + delta)
+
+    def _remove_turn(self):
+        self._apply(self.plan.remove_turn, self.phase, self.active[self.phase])
+
+    def _set_actor(self, index):
+        if index >= 0:
+            slot = self.actor.itemData(index)
+            active = self.active[self.phase]
+            if int(self.plan.turns[self.phase][active]["char"]) != slot:
+                self._apply(self.plan.set_actor, self.phase, active, slot)
+
+    def _edit_step(self, step):
+        self._apply(self.plan.add_step, self.phase, self.active[self.phase], step)
+
+    def _remove_step(self, index):
+        self._apply(self.plan.remove_step, self.phase, self.active[self.phase], index)
+
+    def _project(self, positions):
+        x0, y0 = self.origin
+        return {n: (x + x0, y + y0) for n, (x, y) in positions.items()}
+
+    def _edit_formation(self):
+        state = self.editor._operation_state()
+        dialog = _FormationDialog(self.editor, self._project(self.plan.positions()), self.field)
+        try:
+            if not dialog.exec():
+                return
+            self.editor._check_operation(state)
+            self.editor._assert_scope()
+            positions = dialog.board.positions
+            changed = self.plan.set_formation(positions)
+            self.field, self.origin = dialog.field, positions[1]
+            if changed:
+                self.editor._changed(team_changed=False)
+            else:
+                self.refresh()
+        except ValidationError as error:
+            self.editor.status_label.setText(str(error))
+        finally:
+            dialog.deleteLater()
+
+    def _draw_turns(self, turns, names, index):
+        empty = self._t('空槽')
+        while self.turn_bar.count() - 1 > len(turns):
+            button = self.turn_bar.takeAt(self.turn_bar.count() - 2)
+            button.hide()
+            button.deleteLater()
+        for i, turn in enumerate(turns):
+            label = f'{i + 1:02d}  {names.get(int(turn["char"]), empty)}'
+            if i == self.turn_bar.count() - 1:
+                button = TogglePushButton(self.turn_bar.parentWidget())
+                button.clicked.connect(lambda checked, n=i: self._select_turn(n))
+                self.turn_bar.insertWidget(i, button)
+            else:
+                button = self.turn_bar.itemAt(i).widget()
+            button.setText(label)
+            button.setChecked(i == index)
+        self.add_turn.setEnabled(bool(names))
+
+    def _draw_steps(self, steps):
+        while self.step_bar.count() > len(steps):
+            button = self.step_bar.takeAt(self.step_bar.count() - 1)
+            button.hide()
+            button.deleteLater()
+        for i, step in enumerate(steps):
+            if i == self.step_bar.count():
+                button = PrimaryPushButton(self.step_bar.parentWidget())
+                self.editor._tooltip(button, self._t('移除第 {p0} 个动作', p0=i + 1))
+                button.clicked.connect(lambda checked, n=i: self._remove_step(n))
+                self.step_bar.addWidget(button)
+            else:
+                button = self.step_bar.itemAt(i).widget()
+            if button.text() != self.directions[step]:
+                button.setText(self.directions[step])
+                button.setAccessibleName(f"{button.toolTip()} · {button.text()}")
+
+    def refresh(self):
+        plan = self.editor.document.combat
+        if self.plan is not plan:
+            self.plan = plan
+            self.phase = "loop" if not plan.turns["opening"] and plan.turns["loop"] else "opening"
+            self.active = {"opening": 0, "loop": 0}
+            self.field, self.origin = _board_frame(plan.positions() if plan.enabled and not plan.read_only_reason else {})
+        for value, button in self.mode_buttons.items():
+            button.setChecked(not plan.read_only_reason and value == plan.enabled)
+            button.setEnabled(not plan.read_only_reason)
+        editable = plan.enabled and not plan.read_only_reason
+        if editable and self.workspace is None:
+            self._build_workspace()
+        if self.workspace is not None:
+            self.workspace.setVisible(bool(editable))
+        issue = plan.read_only_reason or plan.error()
+        self.issue.setText(issue)
+        self.issue.setVisible(bool(issue))
+        if plan.read_only_reason:
+            self.summary.setText(self._t('原脚本（只读）'))
+            return
+        if not plan.enabled:
+            self.summary.setText(self.mode_buttons[False].text())
+            return
+        self.summary.setText(self._t('开场 {p0} 回合 · 循环 {p1} 回合', p0=len(plan.turns["opening"]),
+                                     p1=len(plan.turns["loop"])))
+        initial = plan.positions()
+        rows, cols = self.field
+        if any(not (0 <= x < cols and 0 <= y < rows) for x, y in self._project(initial).values()):
+            size, self.origin = _board_frame(initial)
+            self.field = max(rows, size[0]), max(cols, size[1])
+        names = {n: self.editor.document.get_slot(n)["name"] for n in initial}
+        self.edit_formation.setEnabled(bool(names))
+        for phase, button in self.phase_buttons.items():
+            button.setText(f'{self.phase_names[phase]}  {len(plan.turns[phase])}')
+            button.setChecked(self.phase == phase)
+        turns = plan.turns[self.phase]
+        index = max(0, min(self.active[self.phase], len(turns) - 1))
+        self.active[self.phase] = index
+        self._draw_turns(turns, names, index)
+        positions, last, stopped = plan.preview(self.phase, index)
+        self.board.display(self._project(positions), self.field)
+        caption = self._t('初始站位')
+        if last:
+            stage, n = last
+            slot = int(plan.turns[stage][n]["char"])
+            caption = self._t('{p0} 执行后 · {p1} 号位 {p2}', p0=plan.turn_label(stage, n), p1=slot, p2=names[slot])
+        self.result.setText(caption)
+        if stopped and stopped != issue:
+            self.issue.setText(stopped)
+            self.issue.show()
+        self.turn_editor.setVisible(bool(turns))
+        if not turns:
+            return
+        self.actor.clear()
+        slot = int(turns[index]["char"])
+        for n, name in names.items():
+            self.actor.addItem(f"{n} · {name}", userData=n)
+        if slot not in names:
+            self.actor.addItem(f'{slot} · {self._t("空槽")}', userData=slot)
+        self.actor.setCurrentIndex(self.actor.findData(slot))
+        self.earlier.setEnabled(index > 0)
+        self.later.setEnabled(index + 1 < len(turns))
+        self._draw_steps(turns[index]["action"])
 
 
 class ConfigEditorWidget(QWidget):
@@ -1522,12 +2217,21 @@ class ConfigEditorWidget(QWidget):
         self.resource_label = CaptionLabel(self._t('进入页面后加载当前资源包。'), self)
         self.resource_label.setWordWrap(True)
         layout.addWidget(self.resource_label)
-        self.team_card = SimpleCardWidget(self)
+        self.page_scroll = ScrollArea(self)
+        self.page_scroll.setWidgetResizable(True)
+        layout.addWidget(self.page_scroll, 1)
+        page = QWidget()
+        sections = QVBoxLayout(page)
+        sections.setContentsMargins(0, 0, 8, 0)
+        sections.setAlignment(Qt.AlignTop)
+        self.team_card = SimpleCardWidget(page)
         self.team_card.setMaximumWidth(1080)
+        sections.addWidget(self.team_card)
         team = QVBoxLayout(self.team_card)
         team.setContentsMargins(16, 14, 16, 14)
         heading = QHBoxLayout()
-        heading.addWidget(StrongBodyLabel(self._t('队伍配置'), self.team_card))
+        self.team_fold = _fold_button(self._t('队伍配置'), self.team_card)
+        heading.addWidget(self.team_fold)
         heading.addStretch(1)
         heading.addWidget(BodyLabel(self._t('助战槽位'), self.team_card))
         self.support_combo = ComboBox(self.team_card)
@@ -1536,9 +2240,8 @@ class ConfigEditorWidget(QWidget):
         heading.addWidget(self.support_combo)
         team.addLayout(heading)
 
-        scroll = ScrollArea(self.team_card)
-        scroll.setWidgetResizable(True)
-        contents = QWidget(scroll)
+        contents = QWidget(self.team_card)
+        self.team_fold.toggled.connect(contents.setVisible)
         rows_layout = QVBoxLayout(contents)
         rows_layout.setContentsMargins(0, 4, 0, 4)
         rows_layout.setSpacing(10)
@@ -1573,18 +2276,16 @@ class ConfigEditorWidget(QWidget):
                 up_button=up, down_button=down, remove_button=remove,
             ))
             rows_layout.addWidget(card)
-        rows_layout.addStretch(1)
-        scroll.setWidget(contents)
-        scroll.enableTransparentBackground()
-        team.addWidget(scroll, 1)
+        team.addWidget(contents)
         note = CaptionLabel(self._t('前 4 位首发，5–6 位候补。使用右侧上下按钮调整顺序；助战不能排在第一位。'), self.team_card)
         note.setWordWrap(True)
         team.addWidget(note)
-        team_section = QHBoxLayout()
-        team_section.setContentsMargins(0, 0, 0, 0)
-        team_section.addWidget(self.team_card, 1)
-        team_section.addStretch(0)
-        layout.addLayout(team_section, 1)
+        self.team_fold.toggled.connect(note.setVisible)
+        self.combat_card = _CombatEditor(self)
+        self.combat_card.setMaximumWidth(1080)
+        sections.addWidget(self.combat_card)
+        self.page_scroll.setWidget(page)
+        self.page_scroll.enableTransparentBackground()
         self.status_label = BodyLabel(self)
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
@@ -1702,14 +2403,14 @@ class ConfigEditorWidget(QWidget):
         else:
             self._filter_picker(button)
 
-    def _icon(self, path):
+    def _icon(self, path, extent=64):
         if path is None:
             return QIcon()
-        key = str(path)
+        key = (str(path), extent)
         if key not in self._icon_cache:
-            pixmap = QPixmap(key)
+            pixmap = QPixmap(str(path))
             self._icon_cache[key] = QIcon(pixmap.scaled(
-                64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation,
+                extent, extent, Qt.KeepAspectRatio, Qt.SmoothTransformation,
             )) if not pixmap.isNull() else QIcon()
         return self._icon_cache[key]
 
@@ -1826,6 +2527,8 @@ class ConfigEditorWidget(QWidget):
                     and not (row.slot == 1 and support == 2) and not self._scope_blocked)
                 row.remove_button.setEnabled(info is not None and not self._scope_blocked)
             self.team_card.setEnabled(not self._scope_blocked and self.data_dir is not None)
+            self.combat_card.setEnabled(self.team_card.isEnabled())
+            self.combat_card.refresh()
             self._refresh_file_label()
         finally:
             self._updating = False
@@ -1836,10 +2539,17 @@ class ConfigEditorWidget(QWidget):
         self.file_label.setText((self._t('● 未保存修改 ·') + ' ' if self._dirty else '') + text)
         self.file_label.setToolTip(str(source or self.data_dir or self._t('尚未绑定资源包')))
 
-    def _changed(self):
+    def _mark_dirty(self):
         self._dirty = True
         self.status_label.clear()
-        self._sync_ui()
+        self._refresh_file_label()
+
+    def _changed(self, *, team_changed=True):
+        self._mark_dirty()
+        if team_changed:
+            self._sync_ui()
+        else:
+            self.combat_card.refresh()
 
     def _character_changed(self, slot, option):
         if self._updating:
@@ -1974,10 +2684,9 @@ class ConfigEditorWidget(QWidget):
 
     def _confirm_scripted(self, phase, document=None):
         document = document or self.document
-        if not document.has_scripted_combat:
+        if not document.combat.read_only_reason:
             return True
-        message = (self._t('此配置包含战斗中的位置和动作脚本，不建议使用此编辑器修改。\n调整队伍或顺序后，原脚本可能不再适用。脚本内容会原样保留。'))
-        dialog = MessageBox(self._t('战斗脚本提醒'), message, self.window())
+        dialog = MessageBox(self._t('战斗脚本提醒'), document.combat.read_only_reason, self.window())
         dialog.yesButton.setText(self._t('仍然打开') if phase == 'open' else self._t('仍然保存'))
         dialog.cancelButton.setText(self._t('取消'))
         return bool(dialog.exec())
@@ -2304,7 +3013,7 @@ def create_plugin():
     class ConfigEditorPlugin(PluginBase):
         meta = PluginMeta(
             plugin_id='mah.config_editor', name='$配置编辑器', version=__version__,
-            description='$编辑编队角色、AR 和助战顺序，保留原有战斗脚本',
+            description='$编辑队伍、初始站位和作战回合',
             icon='EDIT', i18n=_PLUGIN_I18N,
         )
 
