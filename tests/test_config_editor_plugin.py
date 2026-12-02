@@ -274,6 +274,114 @@ def test_fight_is_opaque_and_script_detection_tracks_runtime_truthiness(editor_m
     assert document.to_dict()["fight"] == fight
 
 
+def test_combat_preview_replays_a_prefix_from_the_original_formation(editor_module, battle_config):
+    battle_config["fight"]["action"] = {
+        "10": {"char": 1, "action": ["R", "R"]},
+        "2": {"char": "4", "action": ["U"]},
+        "loop": {"3": {"char": 2, "action": ["L"]}, "7": {"char": 3, "action": ["S"]}},
+    }
+    document = editor_module.ConfigDocument(battle_config)
+    plan = document.combat
+    start = plan.positions()
+    first = {1: (0, 0), 2: (1, 1), 3: (0, 1), 4: (1, 0)}
+    second = {**first, 1: (2, 0), 4: (0, 0)}
+    loop = {**second, 2: (0, 1), 3: (1, 1)}
+    for phase, index, expected in (("opening", 1, second), ("opening", 0, first),
+                                   ("loop", 0, loop), ("loop", 1, loop), ("loop", 1, loop)):
+        assert plan.preview(phase, index) == (expected, (phase, index), "")
+    assert plan.positions() == start
+    assert document.to_dict() == battle_config
+    plan.remove_step("opening", 0, 0)
+    assert plan.preview("loop", 1) == (start, None, "开场 01 还没有动作。")
+
+
+def test_editing_sparse_turns_preserves_other_fields_and_survives_save(editor_module, battle_config, tmp_path):
+    action = {"10": {"char": 2, "action": ["U"], "tag": {"id": 7}},
+              "02": {"char": "1", "action": ["S"]}, "extension": ["keep"],
+              "loop": {"15": {"char": 4, "action": ["L"]}, "metadata": {"n": 3}}}
+    battle_config["fight"]["action"] = deepcopy(action)
+    document = editor_module.ConfigDocument(battle_config)
+    plan = document.combat
+    plan.add_step("opening", 0, "R")
+    expected = deepcopy(battle_config)
+    expected["fight"]["action"]["02"]["action"].append("R")
+    assert document.to_dict() == expected
+    assert battle_config["fight"]["action"] == action
+    plan.move_turn("opening", 1, 0)
+    plan.remove_turn("loop", 0)
+    plan.add_turn("loop", 3)
+    plan.set_actor("loop", 0, 2)
+    path = tmp_path / "team.json"
+    document.save(path)
+    loaded = editor_module.ConfigDocument.load(path)
+    assert loaded.to_dict() == document.to_dict()
+    saved = loaded.to_dict()["fight"]
+    assert saved["action"]["0"] == action["10"]
+    assert saved["action"]["extension"] == ["keep"]
+    assert saved["action"]["loop"] == {"0": {"char": 2, "action": ["S"]}, "metadata": {"n": 3}}
+    assert saved["future_behavior"] == battle_config["fight"]["future_behavior"]
+
+
+def test_loop_only_formation_and_official_auto_roundtrip(editor_module, tmp_path):
+    document = editor_module.ConfigDocument(ordered_config())
+    plan = document.combat
+    plan.set_enabled(True, 4)
+    assert document.validate()
+    plan.add_turn("loop", 2)
+    points = {1: (1, 0), 2: (0, 0), 3: (0, 1), 4: (1, 1)}
+    assert plan.set_formation(points)
+    assert not plan.set_formation({i: (x + 1, y + 1) for i, (x, y) in points.items()})
+    saved = document.to_dict()["fight"]
+    assert saved["pos"] == {"1": [0, 0], "2": [-1, 0], "3": [-1, 1], "4": [0, 1]}
+    assert saved["action"] == {"loop": {"0": {"char": 2, "action": ["S"]}}}
+    assert plan.preview("loop", 0) == (plan.positions(), ("loop", 0), "")
+    plan.set_enabled(False, 4)
+    path = tmp_path / "auto.json"
+    document.save(path)
+    assert "fight" not in editor_module.ConfigDocument.load(path).to_dict()
+    plan.set_enabled(True, 4)
+    assert document.to_dict()["fight"] == saved
+
+
+def test_vacated_frontline_reference_requires_reassignment(editor_module, battle_config):
+    document = editor_module.ConfigDocument(battle_config)
+    for slot in (6, 5, 3):
+        document.remove_character(slot)
+    assert document.combat.turns["opening"][0]["char"] == 4
+    assert "4 号位已空" in document.validate()[0]
+    document.combat.set_actor("opening", 0, 3)
+    assert not document.validate()
+    document.set_character(4, "moritaka", 3)
+    assert len(set(document.combat.positions().values())) == 4
+
+
+def test_unknown_action_identifies_turn_and_allows_team_only_save(editor_module, battle_config, tmp_path):
+    battle_config["fight"]["action"]["loop"]["9"] = {"char": 4, "action": ["future"]}
+    document = editor_module.ConfigDocument(battle_config)
+    assert "循环 02 · fight.action.loop.9" in document.combat.read_only_reason
+    with pytest.raises(editor_module.ValidationError):
+        document.combat.set_enabled(False, 4)
+    document.set_ar(1, "ar_new")
+    path = tmp_path / "future.json"
+    document.save(path)
+    assert json.loads(path.read_text(encoding="utf-8"))["fight"] == battle_config["fight"]
+
+
+def test_team_only_save_can_roundtrip_an_already_incomplete_turn(editor_module, battle_config, tmp_path):
+    battle_config["fight"]["action"]["0"]["action"] = []
+    document = editor_module.ConfigDocument(battle_config)
+    document.set_ar(1, "ar_new")
+    path = tmp_path / "unfinished.json"
+    document.save(path)
+    assert json.loads(path.read_text(encoding="utf-8"))["fight"] == battle_config["fight"]
+    assert document.combat.error() == "开场 01 还没有动作。"
+    document.combat.set_actor("opening", 0, 2)
+    with pytest.raises(editor_module.ValidationError, match="开场 01"):
+        document.save(path)
+    document.combat.add_step("opening", 0, "S")
+    document.save(path)
+
+
 def test_original_numeric_keys_are_interpreted_in_insertion_order(editor_module):
     original = {"team": {
         "LEADER": {"name": "leader", "id": 1},

@@ -1,8 +1,4 @@
-"""Single-file MAH team-config editor plugin.
-
-Only explicit save and rename actions write files. Existing battle scripts and
-unrecognized JSON fields are preserved without interpretation.
-"""
+"""Single-file MAH team and combat editor. Only explicit file actions write to disk."""
 import copy
 import json
 import os
@@ -88,6 +84,222 @@ def _doc_check_links(path, root, translate=None):
 _doc_new_sentinel = object()
 
 
+_MOVES = {"L": (-1, 0), "U": (0, -1), "S": (0, 0), "D": (0, 1), "R": (1, 0)}
+
+
+def _place_slot(positions, slot, destination):
+    """Move one slot, exchanging positions when the destination is occupied."""
+    for other, point in positions.items():
+        if other != slot and point == destination:
+            positions[other] = positions[slot]
+            break
+    positions[slot] = destination
+
+
+class CombatPlan:
+    """Edit the runtime's fight object, retaining extensions and original turn keys."""
+
+    def __init__(self, raw, frontline, translate):
+        self._t = translate
+        self.enabled = raw is not _doc_new_sentinel and bool(raw)
+        self._automatic = _doc_new_sentinel if self.enabled else raw
+        self._script = raw if self.enabled else None
+        self.turns = {"opening": [], "loop": []}
+        self.read_only_reason = ""
+        if raw is not _doc_new_sentinel and raw != {}:
+            path = self._read(raw, frontline)
+            if path:
+                self.read_only_reason = self._t('{p0} 含有无法编辑的作战数据，原脚本会保留。', p0=path)
+        # Team-only saves must also round-trip an incomplete script imported from disk.
+        self._imported_incomplete = copy.deepcopy(raw) if self.error() else None
+
+    def _read(self, raw, frontline):
+        if not isinstance(raw, dict):
+            return "fight"
+        positions = raw.get("pos")
+        if not isinstance(positions, dict) or set(positions) != {str(i + 1) for i in range(frontline)}:
+            return "fight.pos"
+        for slot, point in positions.items():
+            if not (isinstance(point, list) and len(point) == 2 and all(type(n) is int for n in point)):
+                return f"fight.pos.{slot}"
+        if positions.get("1") != [0, 0] or len(set(map(tuple, positions.values()))) != len(positions):
+            return "fight.pos"
+        actions = raw.get("action")
+        if not isinstance(actions, dict):
+            return "fight.action"
+        for phase, path, table in (("opening", "fight.action", actions),
+                                   ("loop", "fight.action.loop", actions.get("loop", {}))):
+            if not isinstance(table, dict):
+                return path
+            try:
+                keys = sorted((key for key in table if key.isdigit()), key=int)
+            except ValueError:
+                return path
+            for index, key in enumerate(keys):
+                turn = table[key]
+                location = f"{self.turn_label(phase, index)} · {path}.{key}"
+                if not isinstance(turn, dict) or str(turn.get("char")) not in ("1", "2", "3", "4"):
+                    return location
+                steps = turn.get("action")
+                if not isinstance(steps, list) or any(not isinstance(s, str) or s not in _MOVES for s in steps):
+                    return location + ".action"
+                self.turns[phase].append(turn)
+        return ""
+
+    def turn_label(self, phase, index):
+        name = self._t('开场') if phase == "opening" else self._t('循环')
+        return f"{name} {index + 1:02d}"
+
+    def set_enabled(self, enabled, frontline):
+        if self.read_only_reason:
+            raise ValidationError(self.read_only_reason)
+        if self.enabled == enabled:
+            return
+        self.enabled = enabled
+        self._automatic = _doc_new_sentinel
+        if enabled and self._script is None:
+            self._script = {"pos": {}, "action": {}}
+            self.resize_team(frontline)
+
+    def write_into(self, output):
+        value = self._script if self.enabled else self._automatic
+        if value is _doc_new_sentinel:
+            output.pop("fight", None)
+        else:
+            output["fight"] = value
+
+    def positions(self):
+        positions = self._script["pos"]
+        return {int(key): tuple(positions[key]) for key in sorted(positions, key=int)}
+
+    def resize_team(self, frontline):
+        if self._script is None or self.read_only_reason:
+            return
+        stored = self._script["pos"]
+        for key in list(stored):
+            if int(key) > frontline:
+                del stored[key]
+        occupied = set(map(tuple, stored.values()))
+        x0 = min((x for x, _ in occupied), default=0)
+        y0 = min((y for _, y in occupied), default=0)
+        available = ((x0 + x, y0 + y) for y in range(2) for x in range(2)
+                     if (x0 + x, y0 + y) not in occupied)
+        for slot in range(len(stored) + 1, frontline + 1):
+            stored[str(slot)] = list(next(available))
+
+    def _require_editable(self):
+        if self.read_only_reason or not self.enabled:
+            raise ValidationError(self.read_only_reason or self._t('请先切换到自定义作战。'))
+
+    def set_formation(self, positions):
+        self._require_editable()
+        if set(positions) != set(self.positions()) or not positions:
+            raise ValidationError(self._t('站位必须覆盖当前首发槽位。'))
+        if (any(not isinstance(p, (list, tuple)) or len(p) != 2 or any(type(n) is not int for n in p)
+                for p in positions.values()) or len(set(map(tuple, positions.values()))) != len(positions)):
+            raise ValidationError(self._t('每名首发角色需要独占一个格子。'))
+        x0, y0 = positions[1]
+        relative = {str(n): [x - x0, y - y0] for n, (x, y) in positions.items()}
+        changed = relative != self._script["pos"]
+        if changed:
+            self._script["pos"] = relative
+        return changed
+
+    def _write_turn_order(self, phase):
+        actions = self._script["action"]
+        table = actions if phase == "opening" else actions.setdefault("loop", {})
+        for key in list(table):
+            if key.isdigit():
+                del table[key]
+        table.update((str(i), turn) for i, turn in enumerate(self.turns[phase]))
+        if phase == "loop" and not table:
+            del actions["loop"]
+
+    def add_turn(self, phase, slot):
+        self._require_editable()
+        self._check_actor(slot)
+        self.turns[phase].append({"char": slot, "action": ["S"]})
+        self._write_turn_order(phase)
+        return len(self.turns[phase]) - 1
+
+    def remove_turn(self, phase, index):
+        self._require_editable()
+        del self.turns[phase][index]
+        self._write_turn_order(phase)
+
+    def move_turn(self, phase, index, target):
+        self._require_editable()
+        turns = self.turns[phase]
+        if not 0 <= target < len(turns):
+            raise IndexError(target)
+        turns.insert(target, turns.pop(index))
+        self._write_turn_order(phase)
+
+    def _check_actor(self, slot):
+        if type(slot) is not int or str(slot) not in self._script["pos"]:
+            raise ValidationError(self._t('请选择首发槽位中的行动角色。'))
+
+    def set_actor(self, phase, index, slot):
+        self._require_editable()
+        self._check_actor(slot)
+        self.turns[phase][index]["char"] = slot
+
+    def add_step(self, phase, index, step):
+        self._require_editable()
+        if step not in _MOVES:
+            raise ValueError(step)
+        self.turns[phase][index]["action"].append(step)
+
+    def remove_step(self, phase, index, step_index):
+        self._require_editable()
+        del self.turns[phase][index]["action"][step_index]
+
+    def _turn_error(self, phase, index, turn):
+        if str(turn["char"]) not in self._script["pos"]:
+            return self._t('{p0} 的 {p1} 号位已空，请改选角色。', p0=self.turn_label(phase, index), p1=turn["char"])
+        if not turn["action"]:
+            return self._t('{p0} 还没有动作。', p0=self.turn_label(phase, index))
+        return ""
+
+    def error(self):
+        if not self.enabled or self.read_only_reason:
+            return ""
+        if not any(self.turns.values()):
+            return self._t('自定义作战至少需要一个开场或循环回合。')
+        for phase, turns in self.turns.items():
+            for index, turn in enumerate(turns):
+                if issue := self._turn_error(phase, index, turn):
+                    return issue
+        return ""
+
+    def save_error(self):
+        issue = self.error()
+        if issue and self._script == self._imported_incomplete:
+            return ""
+        return issue
+
+    def preview(self, phase, index):
+        """Replay up to the selected turn inclusive, visiting the loop at most once."""
+        self._require_editable()
+        positions = self.positions()
+        last = None
+        for stage, turns in self.turns.items():
+            for i, turn in enumerate(turns):
+                if stage == phase and i > index:
+                    break
+                if issue := self._turn_error(stage, i, turn):
+                    return positions, last, issue
+                slot = int(turn["char"])
+                for step in turn["action"]:
+                    x, y = positions[slot]
+                    dx, dy = _MOVES[step]
+                    _place_slot(positions, slot, (x + dx, y + dy))
+                last = (stage, i)
+            if stage == phase:
+                break
+        return positions, last, ""
+
+
 class ConfigDocument:
     """Keep a continuous team in six slots without changing the combat schema."""
     def __init__(self, data=_doc_new_sentinel, translate=None):
@@ -118,6 +330,7 @@ class ConfigDocument:
             self._slot_keys[slot] = key
             if key == "SUPPORT":
                 self.support_slot = slot
+        self.combat = CombatPlan(self._raw.get("fight", _doc_new_sentinel), min(4, self.member_count), self._t)
 
     @classmethod
     def new(cls, translate=None):
@@ -194,7 +407,7 @@ class ConfigDocument:
 
     @property
     def has_scripted_combat(self):
-        return bool(self._raw.get("fight"))
+        return self.combat.enabled
 
     def _check_slot(self, slot):
         if not isinstance(slot, int) or isinstance(slot, bool) or not 1 <= slot <= 6:
@@ -271,6 +484,7 @@ class ConfigDocument:
         self.slots = slots
         if previous is None:
             self._roles_changed = True
+            self.combat.resize_team(min(4, self.member_count))
 
     def set_ar(self, slot, key):
         self._check_slot(slot)
@@ -358,6 +572,7 @@ class ConfigDocument:
         self.support_slot = next((position for position, (_, _, support) in enumerate(members, 1)
                                   if support), None)
         self._roles_changed = True
+        self.combat.resize_team(min(4, self.member_count))
 
     def _team_dict(self):
         original = self._raw["team"]
@@ -376,9 +591,10 @@ class ConfigDocument:
         return team
 
     def to_dict(self):
-        output = copy.deepcopy(self._raw)
+        output = dict(self._raw)
+        self.combat.write_into(output)
         output["team"] = self._team_dict()
-        return output
+        return copy.deepcopy(output)
 
     def validate(self):
         errors = []
@@ -400,6 +616,8 @@ class ConfigDocument:
             if character is not None:
                 errors.extend(self._character_errors(character, self._t('第 {p0} 槽位', p0=slot),
                                                      slot == self.support_slot, translate=self._t))
+        if issue := self.combat.save_error():
+            errors.append(issue)
         return errors
 
     @staticmethod
@@ -896,6 +1114,16 @@ _PLUGIN_I18N = {
         "这里只填写文件名；如需更换子文件夹，请使用另存为。": "此處只填寫檔案名稱；如需更換子資料夾，請使用另存新檔。",
         "无法重命名": "無法重新命名",
         "资源包已切换，当前未保存的编辑内容仍保留。请切回原资源包保存，或新建／打开配置并放弃这些修改。": "資源包已切換，目前未儲存的編輯內容仍保留。請切回原資源包儲存，或新增／開啟配置並捨棄這些變更。",
+        "开场": "開場",
+        "循环": "循環",
+        "{p0} 含有无法编辑的作战数据，原脚本会保留。": "{p0} 含有無法編輯的作戰資料，會保留原腳本。",
+        "{p0} 的 {p1} 号位已空，请改选角色。": "{p0} 的 {p1} 號位已空，請改選角色。",
+        "{p0} 还没有动作。": "{p0} 還沒有動作。",
+        "每名首发角色需要独占一个格子。": "每名先發角色需要獨佔一個格子。",
+        "站位必须覆盖当前首发槽位。": "站位必須涵蓋目前的先發槽位。",
+        "请先切换到自定义作战。": "請先切換到自訂作戰。",
+        "请选择首发槽位中的行动角色。": "請選擇先發槽位中的行動角色。",
+        "自定义作战至少需要一个开场或循环回合。": "自訂作戰至少需要一個開場或循環回合。",
         "编辑编队角色、AR 和助战顺序，保留原有战斗脚本": "編輯編隊角色、AR 和助戰順序，保留原有戰鬥腳本"
     },
     "en_us": {
@@ -1038,6 +1266,16 @@ _PLUGIN_I18N = {
         "这里只填写文件名；如需更换子文件夹，请使用另存为。": "Enter only a filename here. To change subfolders, use Save As.",
         "无法重命名": "Cannot Rename",
         "资源包已切换，当前未保存的编辑内容仍保留。请切回原资源包保存，或新建／打开配置并放弃这些修改。": "The resource pack has changed. Your unsaved edits are still kept. Switch back to save, or create/open a config and discard these changes.",
+        "开场": "Opening",
+        "循环": "Loop",
+        "{p0} 含有无法编辑的作战数据，原脚本会保留。": "Unsupported combat data at {p0}. The original script will be preserved.",
+        "{p0} 的 {p1} 号位已空，请改选角色。": "Slot {p1} is empty in {p0}. Choose another character.",
+        "{p0} 还没有动作。": "{p0} has no moves yet.",
+        "每名首发角色需要独占一个格子。": "Each starting character needs a separate tile.",
+        "站位必须覆盖当前首发槽位。": "Set a position for every starting slot.",
+        "请先切换到自定义作战。": "Switch to custom combat first.",
+        "请选择首发槽位中的行动角色。": "Choose an acting character from the starting lineup.",
+        "自定义作战至少需要一个开场或循环回合。": "Add at least one opening or loop turn for custom combat.",
         "编辑编队角色、AR 和助战顺序，保留原有战斗脚本": "Edit team characters, AR, and Support order while preserving existing battle scripts"
     },
     "ja_jp": {
@@ -1180,6 +1418,16 @@ _PLUGIN_I18N = {
         "这里只填写文件名；如需更换子文件夹，请使用另存为。": "ここにはファイル名のみを入力してください。サブフォルダーを変更する場合は、「名前を付けて保存」を使用してください。",
         "无法重命名": "名前を変更できません",
         "资源包已切换，当前未保存的编辑内容仍保留。请切回原资源包保存，或新建／打开配置并放弃这些修改。": "リソースパックが切り替わりました。現在の未保存の編集内容は保持されています。元のリソースパックに戻して保存するか、設定を新規作成または開いて、これらの変更を破棄してください。",
+        "开场": "開幕",
+        "循环": "ループ",
+        "{p0} 含有无法编辑的作战数据，原脚本会保留。": "{p0} に編集できない戦闘データがあります。元のスクリプトを保持します。",
+        "{p0} 的 {p1} 号位已空，请改选角色。": "{p0} の {p1} 枠が空です。別のキャラを選んでください。",
+        "{p0} 还没有动作。": "{p0} に移動が設定されていません。",
+        "每名首发角色需要独占一个格子。": "スタメンを別々のマスに配置してください。",
+        "站位必须覆盖当前首发槽位。": "すべてのスタメン枠に位置を設定してください。",
+        "请先切换到自定义作战。": "先にカスタム戦闘に切り替えてください。",
+        "请选择首发槽位中的行动角色。": "スタメンから操作キャラを選んでください。",
+        "自定义作战至少需要一个开场或循环回合。": "カスタム戦闘には開幕またはループのターンが必要です。",
         "编辑编队角色、AR 和助战顺序，保留原有战斗脚本": "チームのキャラクター、AR、サポートの順序を編集し、既存の戦闘スクリプトを保持します"
     }
 }
