@@ -143,6 +143,7 @@ def resources(tmp_path):
     }
     for name, content in (
         ("characters", characters), ("characters_lowstar", lowstar), ("ar", ars),
+        ("ui", {"community": {"summoners": "fight/community/summoners_badge.png"}}),
     ):
         (indexes / (name + ".json")).write_text(
             json.dumps(content), encoding="utf-8",
@@ -154,6 +155,9 @@ def resources(tmp_path):
         ("character/mob/fire/default.png", "#be7755"),
         ("ar/ar_shino_moritaka.png", "#6f91b4"),
         ("ar/ar_moritaka_horkeukamui.png", "#9f78a9"),
+        ("fight/community/summoners_badge.png", "#607ac0"),
+        ("fight/community/community_crafters.png", "#6a9163"),
+        ("fight/community/community_empty.png", "#eeeeee"),
     ):
         portrait(path, color)
     return root
@@ -1079,6 +1083,10 @@ def test_host_localizes_navigation_editor_controls_and_dynamic_text(
     assert widget.config_search.placeholderText() == table["筛选配置名称"]
     assert widget.rows[0].up_button.toolTip() == table["上移一位"]
     assert widget.file_label.text() == table["新配置（尚未保存）"]
+    assert widget.guild_picker.toolTip() == table["未指定公会"]
+    assert widget.support_filters.accessibleName() == table["助战筛选"]
+    assert widget.support_filters.inputs["Level"].placeholderText() == table["不限"]
+    assert widget.support_filters.mode.currentText() == table["默认（best）"]
     assert widget.resource_label.text() == table["当前资源：{p0} 个角色卡面，{p1} 张 AR"].format(p0=4, p1=2)
     empty_ar = {
         "zh_cn": "未指定 AR", "zh_tw": "未選擇 AR",
@@ -1091,6 +1099,9 @@ def test_host_localizes_navigation_editor_controls_and_dynamic_text(
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(source), ""))
     buttons[1].click()
     assert widget.document.source_path == source
+    assert widget.guild_picker.toolTip() == "summoners"
+    assert widget.support_filters.inputs["Level"].text() == "70"
+    assert widget.support_filters.reset_button.text() == table["恢复默认"]
     assert [row.role_label.text() for row in widget.rows] == [
         table[key] for key in ("队长", "队员", "队员", "助战", "候补", "候补")
     ]
@@ -1436,15 +1447,110 @@ def test_unsupported_combat_shows_location_and_still_allows_team_edit(editor, ba
     assert json.loads(path.read_text(encoding="utf-8"))["fight"] == battle_config["fight"]
 
 
-def test_editor_has_no_support_filter_entry_or_editing_api(editor, battle_config):
-    load_editor_data(editor, battle_config)
-    assert not hasattr(editor, "support_filter_button")
-    assert not hasattr(editor, "legacy_support_label")
-    assert not hasattr(editor, "_build_support_filter_dialog")
-    assert not hasattr(editor, "_apply_support_filters")
-    assert not hasattr(editor, "_edit_support_filters")
-    assert not hasattr(editor.document, "set_support_filters")
-    assert "助战筛选" not in {button.text() for button in editor.findChildren(fluent.PushButton)}
+def choose_guild(editor, key):
+    picker = editor.guild_picker
+    picker.click()
+    assert picker.popup.isVisible()
+    choices = picker.choices
+    item = next(choices.item(i) for i in range(choices.count()) if choices.item(i).data(Qt.UserRole) == key)
+    choices.scrollToItem(item)
+    QTest.mouseClick(choices.viewport(), Qt.LeftButton, pos=choices.visualItemRect(item).center())
+    assert not picker.popup.isVisible()
+
+
+def test_team_footer_shows_guild_icons_and_inline_filters(editor, battle_config, qt_app):
+    editor.resize(900, 800)
+    editor.show()
+    qt_app.processEvents()
+    picker, panel = editor.guild_picker, editor.support_filters
+    controls = [*panel.inputs.values(), panel.mode]
+    assert editor.team_card.layout().itemAt(editor.team_card.layout().count() - 1).widget() is editor.team_footer
+    assert picker.geometry().right() < panel.geometry().left()
+    assert all(a.geometry().right() < b.geometry().left() for a, b in zip(controls, controls[1:]))
+    assert len({control.geometry().center().y() for control in controls}) == 1
+    assert abs(controls[-1].geometry().right() - panel.rect().right()) <= 1
+    assert not panel.isEnabled() and not picker.icon().isNull()
+    editor.team_fold.click()
+    assert all(not control.isVisible() for control in [picker, *controls])
+    editor.team_fold.click()
+    assert all(control.isVisible() for control in [picker, *controls])
+
+    battle_config["team"]["community"] = "old_guild"
+    path = load_editor_data(editor, battle_config)
+    assert picker.toolTip() == "[索引缺失] old_guild" and not editor._dirty
+    assert editor.save_file(path) and json.loads(path.read_text(encoding="utf-8")) == battle_config
+    QTest.keyClick(picker, Qt.Key_Return)
+    items = [picker.choices.item(i) for i in range(picker.choices.count())]
+    assert [item.data(Qt.UserRole) for item in items] == [None, "crafters", "summoners", "old_guild"]
+    assert all(not item.text() and not item.icon().isNull() and item.toolTip() for item in items)
+    assert all(picker.choices.visualItemRect(item).height() >= picker.choices.iconSize().height() for item in items)
+    assert picker.choices.currentItem().data(Qt.UserRole) == "old_guild"
+    picker.choices.setCurrentRow(1)
+    QTest.keyClick(picker.choices, Qt.Key_Return)
+    assert not picker.popup.isVisible()
+    assert editor._dirty and editor.document.community == "crafters" and picker.toolTip() == "crafters"
+    assert picker.icon().cacheKey() == editor._icon(editor.catalog.communities["crafters"]).cacheKey()
+    choose_guild(editor, "summoners")
+    assert picker.choices.count() == 3 and editor.catalog.communities["summoners"].name == "summoners_badge.png"
+    choose_guild(editor, None)
+    assert editor.save_file(path)
+    del battle_config["team"]["community"]
+    assert json.loads(path.read_text(encoding="utf-8")) == battle_config
+
+
+def test_inline_support_filters_and_guild_round_trip_without_changing_combat(
+        editor, battle_config, qt_app):
+    member = battle_config["team"]["SUPPORT"]
+    member.update({"S.A.Lv": 1, "future_filter": {"keep": True}})
+    path = load_editor_data(editor, battle_config)
+    editor.show()
+    qt_app.processEvents()
+    panel = editor.support_filters
+    assert panel.inputs["Level"].text() == "70" and panel.mode.currentData() is None
+    panel.inputs["Level"].clearButton.click()
+    QTest.keyClicks(panel.inputs["Skill"], "0")
+    panel.mode.setCurrentIndex(panel.mode.findData("first"))
+    choose_guild(editor, "crafters")
+    panel.inputs["ATK"].setFocus()
+    QTest.keyClicks(panel.inputs["ATK"], "123")
+    assert editor._dirty and editor.document.get_slot(4)["ATK"] == 123
+    assert json.loads(path.read_text(encoding="utf-8")) == battle_config
+    QTest.keyClick(panel.inputs["ATK"], Qt.Key_S, Qt.ControlModifier)
+    qt_app.processEvents()
+    assert not editor._dirty
+    del member["Level"]
+    member.update({"Skill": 0, "select_mode": "first", "ATK": 123})
+    battle_config["team"]["community"] = "crafters"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored == battle_config and list(stored["team"]["SUPPORT"]) == list(member)
+    assert editor.load_file(path, check_unsaved=False) and editor.document.to_dict() == stored
+    assert panel.inputs["ATK"].text() == "123" and panel.inputs["Skill"].text() == "0"
+    assert panel.inputs["Level"].text() == "" and panel.mode.currentData() == "first"
+
+
+def test_inline_filters_preserve_legacy_values_and_reset_only_known_filters(editor, battle_config):
+    member = battle_config["team"]["SUPPORT"]
+    member.update({"Skill": "legacy", "SLevel": 5, "select_mode": "future_mode", "extension": [7]})
+    path = load_editor_data(editor, battle_config)
+    panel = editor.support_filters
+    assert panel.inputs["Skill"].text() == "legacy"
+    assert panel.mode.currentData() == "future_mode" and "SLevel=5" in panel.seed_note.text()
+    QTest.keyClicks(panel.inputs["HP"], "-")
+    assert panel.inputs["HP"].text() == "" and not editor._dirty
+    QTest.keyClicks(panel.inputs["HP"], "1")
+    assert "种子" in editor.status_label.text() and panel.inputs["HP"].text() == ""
+    assert editor.document.to_dict() == battle_config and not editor._dirty
+
+    QTest.keyClicks(panel.inputs["S.A.Lv"], "7")
+    member["S.A.Lv"] = 7
+    assert editor.document.to_dict() == battle_config
+    panel.reset_button.click()
+    for key in ("Level", "Skill", "SLevel", "select_mode", "S.A.Lv"):
+        del member[key]
+    assert all(not field.text() for field in panel.inputs.values())
+    assert panel.mode.count() == 3 and panel.mode.currentIndex() == 0 and panel.seed_note.isHidden()
+    assert not panel.reset_button.isEnabled()
+    assert editor.save_file(path) and json.loads(path.read_text(encoding="utf-8")) == battle_config
 
 
 def test_support_ar_picker_writes_and_clears_only_ar(editor, battle_config):
@@ -1518,7 +1624,7 @@ def test_wheel_over_closed_selectors_never_changes_the_team(
               for row in editor.rows]
     editor.show()
     qt_app.processEvents()
-    targets = [editor.config_combo, editor.support_combo]
+    targets = [editor.config_combo, editor.support_combo, editor.guild_picker, editor.support_filters.mode]
     for row in editor.rows:
         for button in (row.character_combo, row.ar_combo):
             assert not button.picker.menu.isVisible()
@@ -1983,6 +2089,24 @@ def test_switching_bundle_during_script_save_confirmation_cannot_write(
     assert widget.document is current and widget.document.to_dict() == pending
     assert source.read_bytes() == original and widget.document.source_path == source
     assert widget._dirty and not (bundles[1] / "data/auto_combat").exists()
+
+
+def test_switching_bundle_closes_guild_picker_and_disables_inline_filters(context_editor, battle_config):
+    widget, state, bus, bundles = context_editor
+    source = load_editor_data(widget, battle_config)
+    panel = widget.support_filters
+    QTest.keyClicks(panel.inputs["ATK"], "5")
+    before, original = widget.document.to_dict(), source.read_bytes()
+    widget.guild_picker.click()
+    assert widget.guild_picker.popup.isVisible()
+    state["bundle"] = bundles[1]
+    bus.config_changed.emit()
+    assert not widget.guild_picker.popup.isVisible() and not panel.isEnabled()
+    panel.inputs["ATK"].setText("51")
+    assert widget.document.to_dict() == before and source.read_bytes() == original
+    state["bundle"] = bundles[0]
+    bus.config_changed.emit()
+    assert panel.isEnabled() and panel.inputs["ATK"].text() == "5"
 
 
 def test_switching_bundle_during_formation_edit_rejects_stale_result(

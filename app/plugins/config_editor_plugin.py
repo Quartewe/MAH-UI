@@ -6,14 +6,14 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, QPoint, QRect, QRegularExpression, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QRegularExpressionValidator, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QHBoxLayout, QListWidgetItem, QSizePolicy,
+    QApplication, QFileDialog, QGridLayout, QHBoxLayout, QListView, QListWidgetItem, QSizePolicy,
     QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
-    BodyLabel, CaptionLabel, ComboBox, DropDownPushButton, FluentIcon as FIF,
+    BodyLabel, CaptionLabel, ComboBox, DropDownPushButton, DropDownToolButton, FluentIcon as FIF,
     FlowLayout, Flyout, FlyoutViewBase, IconWidget, LineEdit, ListWidget, MessageBox, MessageBoxBase,
     PrimaryPushButton, PushButton, ScrollArea, SearchLineEdit, SimpleCardWidget,
     StrongBodyLabel, SubtitleLabel, TogglePushButton, ToolButton, ToolTipFilter,
@@ -87,6 +87,31 @@ _doc_new_sentinel = object()
 
 _MOVES = {"L": (-1, 0), "U": (0, -1), "S": (0, 0), "D": (0, 1), "R": (1, 0)}
 _BOARD_SIZES = ((2, 3), (3, 3), (2, 5), (3, 5))
+_SUPPORT_STATS = ("Level", "S.A.Lv", "Skill", "ATK", "HP")
+_SEED_STATS = ("SLevel", "SSkill", "SATK", "SHP")
+_SUPPORT_FILTER_KEYS = (*_SUPPORT_STATS, "select_mode", *_SEED_STATS)
+
+
+def _updated_support(member, edits, _t):
+    updated = dict(member)
+    for key, value in edits.items():
+        if key not in _SUPPORT_FILTER_KEYS:
+            raise ValidationError(_t('未知的助战筛选条件：{p0}', p0=key))
+        if value is None:
+            updated.pop(key, None)
+        elif key == "select_mode" and value in ("best", "first"):
+            updated[key] = value
+        elif key in _SUPPORT_STATS and type(value) is int and value >= 0:
+            updated[key] = value
+        else:
+            raise ValidationError(_t('助战筛选值无效：{p0}', p0=key))
+    # The runtime reads normal and seed stats from different character screens.
+    if any(key in edits and edits[key] is not None for key in ("Level", "Skill", "ATK", "HP")):
+        if any(updated.get(key) is not None for key in _SEED_STATS):
+            raise ValidationError(_t('已有种子筛选。请先恢复默认，再设置常规属性。'))
+    return updated
+
+
 def _place_slot(positions, slot, destination):
     """Move one slot, exchanging positions when the destination is occupied."""
     for other, point in positions.items():
@@ -439,6 +464,24 @@ class ConfigDocument:
             key: value for key, value in (character or {}).items()
             if key not in ("name", "id", "AR")
         })
+
+    @property
+    def community(self):
+        return self._raw["team"].get("community")
+
+    def set_community(self, key):
+        if key is None:
+            self._raw["team"].pop("community", None)
+        elif isinstance(key, str) and key.strip():
+            self._raw["team"]["community"] = key
+        else:
+            raise ValidationError(self._t('公会名称必须是非空文字。'))
+
+    def set_support_filters(self, edits):
+        if self.support_slot is None:
+            raise ValidationError(self._t('请先指定助战槽位。'))
+        slot = self.support_slot - 1
+        self.slots[slot] = _updated_support(self.slots[slot], edits, self._t)
 
     def set_character(self, slot, name, variant_id=None, element=None):
         self._check_slot(slot)
@@ -841,11 +884,34 @@ def _catalog_image_path(raw_path, image_root, category):
     return None
 
 
+def _catalog_communities(index_dir, image_root, translate):
+    communities = {}
+    ui_file = index_dir / "ui.json"
+    if ui_file.is_file() and ui_file.resolve().is_relative_to(index_dir.resolve()):
+        try:
+            entries = _catalog_read_index(ui_file, translate).get("community", {})
+        except CatalogError:
+            entries = {}  # Older packs can still supply conventionally named templates.
+        if isinstance(entries, dict):
+            communities = {key: _catalog_image_path(path, image_root, "fight")
+                           for key, path in entries.items() if key and key != "empty"}
+    folder = image_root / "fight" / "community"
+    if folder.is_dir() and folder.resolve().is_relative_to(image_root.resolve()):
+        for path in folder.glob("community_*.png"):
+            key = path.stem.removeprefix("community_")
+            if key and key != "empty" and not communities.get(key):
+                image = _catalog_image_path(path.relative_to(image_root), image_root, "fight")
+                if image:
+                    communities[key] = image
+    return dict(sorted(communities.items(), key=lambda item: item[0].casefold()))
+
+
 class ResourceCatalog:
-    def __init__(self, root, characters, ars):
+    def __init__(self, root, characters, ars, communities=None):
         self.root = root
         self.characters = characters
         self.ars = ars
+        self.communities = {} if communities is None else communities
 
     @classmethod
     def from_root(cls, path, translate=None):
@@ -900,7 +966,7 @@ class ResourceCatalog:
                         _catalog_image_path(info.get("path"), image_root, "ar"))
                for key, info in ar_data.items() if isinstance(info, dict)]
         ars.sort(key=lambda option: option.key.casefold())
-        return cls(root, characters, ars)
+        return cls(root, characters, ars, _catalog_communities(index_dir, image_root, _t))
 
     def find_character(self, name, variant_id=None, element=None):
         matches = [option for option in self.characters if option.name == name]
@@ -1151,6 +1217,28 @@ _PLUGIN_I18N = {
         "自定义作战至少需要一个开场或循环回合。": "自訂作戰至少需要一個開場或循環回合。",
         "编辑队伍、初始站位和作战回合": "編輯隊伍、初始站位和作戰回合",
         "原脚本（只读）": "原腳本（唯讀）",
+        "公会": "公會",
+        "未指定公会": "未指定公會",
+        "公会名称必须是非空文字。": "公會名稱必須是非空文字。",
+        "助战筛选": "助戰篩選",
+        "请先指定助战槽位。": "請先指定助戰欄位。",
+        "角色等级": "角色等級",
+        "宝具等级": "寶具等級",
+        "技能等级": "技能等級",
+        "攻击力": "攻擊力",
+        "生命值": "生命值",
+        "不限": "不限",
+        "选择模式": "選擇模式",
+        "默认（best）": "預設（best）",
+        "综合选择（best）": "綜合選擇（best）",
+        "按首项选择（first）": "按首項選擇（first）",
+        "原值：{p0}": "原值：{p0}",
+        "已有种子筛选：{p0}": "已有種子篩選：{p0}",
+        "恢复默认": "恢復預設",
+        "{p0} 请填写非负整数，或留空。": "{p0} 請填寫非負整數，或留空。",
+        "未知的助战筛选条件：{p0}": "未知的助戰篩選條件：{p0}",
+        "助战筛选值无效：{p0}": "助戰篩選值無效：{p0}",
+        "已有种子筛选。请先恢复默认，再设置常规属性。": "已有種子篩選。請先恢復預設，再設定一般屬性。",
     },
     "en_us": {
         "JSON 中存在重复字段：{p0}": "Duplicate field in JSON: {p0}",
@@ -1329,6 +1417,28 @@ _PLUGIN_I18N = {
         "自定义作战至少需要一个开场或循环回合。": "Add at least one opening or loop turn for custom combat.",
         "编辑队伍、初始站位和作战回合": "Edit the team, initial positions and combat turns",
         "原脚本（只读）": "Original script (read-only)",
+        "公会": "Guild",
+        "未指定公会": "No guild assigned",
+        "公会名称必须是非空文字。": "Enter a guild name.",
+        "助战筛选": "Support filters",
+        "请先指定助战槽位。": "Select a support slot first.",
+        "角色等级": "Character level",
+        "宝具等级": "Sacred Artifact level",
+        "技能等级": "Skill level",
+        "攻击力": "Attack",
+        "生命值": "Health",
+        "不限": "Any",
+        "选择模式": "Selection mode",
+        "默认（best）": "Default (best)",
+        "综合选择（best）": "All criteria (best)",
+        "按首项选择（first）": "First criterion (first)",
+        "原值：{p0}": "Saved value: {p0}",
+        "已有种子筛选：{p0}": "Saved seed filters: {p0}",
+        "恢复默认": "Reset to default",
+        "{p0} 请填写非负整数，或留空。": "Enter a nonnegative whole number for {p0}, or leave it blank.",
+        "未知的助战筛选条件：{p0}": "Unknown support filter: {p0}",
+        "助战筛选值无效：{p0}": "Invalid support filter value for {p0}.",
+        "已有种子筛选。请先恢复默认，再设置常规属性。": "Reset the saved seed filters before setting regular stats.",
     },
     "ja_jp": {
         "JSON 中存在重复字段：{p0}": "JSON に重複したフィールドがあります：{p0}",
@@ -1507,6 +1617,28 @@ _PLUGIN_I18N = {
         "自定义作战至少需要一个开场或循环回合。": "カスタム戦闘には開幕またはループのターンが必要です。",
         "编辑队伍、初始站位和作战回合": "チーム、初期配置、戦闘ターンを編集",
         "原脚本（只读）": "元のスクリプト（読み取り専用）",
+        "公会": "ギルド",
+        "未指定公会": "ギルド未指定",
+        "公会名称必须是非空文字。": "ギルド名を入力してください。",
+        "助战筛选": "サポート条件",
+        "请先指定助战槽位。": "先にサポート枠を選択してください。",
+        "角色等级": "キャラクターレベル",
+        "宝具等级": "神器レベル",
+        "技能等级": "スキルレベル",
+        "攻击力": "攻撃力",
+        "生命值": "体力",
+        "不限": "指定なし",
+        "选择模式": "選択方式",
+        "默认（best）": "デフォルト（best）",
+        "综合选择（best）": "全項目で選ぶ（best）",
+        "按首项选择（first）": "先頭の項目で選ぶ（first）",
+        "原值：{p0}": "保存済みの値：{p0}",
+        "已有种子筛选：{p0}": "設定済みの種条件：{p0}",
+        "恢复默认": "デフォルトに戻す",
+        "{p0} 请填写非负整数，或留空。": "{p0} は 0 以上の整数を入力するか、空欄にしてください。",
+        "未知的助战筛选条件：{p0}": "未対応のサポート条件：{p0}",
+        "助战筛选值无效：{p0}": "{p0} のサポート条件の値が無効です。",
+        "已有种子筛选。请先恢复默认，再设置常规属性。": "通常の能力値を指定するには、先に種条件をデフォルトに戻してください。",
     }
 }
 _PLUGIN_I18N['zh_cn'] = {source: source for source in _PLUGIN_I18N['en_us']}
@@ -1526,6 +1658,100 @@ def _make_translator(context):
 class _PickerButton(DropDownPushButton):
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.click()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+
+def _show_picker_popup(button, popup):
+    screen = button.screen().availableGeometry()
+    popup.adjustSize()
+    top = button.mapToGlobal(QPoint(0, 0))
+    below = top.y() + button.height()
+    y = below if below + popup.height() <= screen.bottom() + 1 else top.y() - popup.height()
+    x = top.x() + (button.width() - popup.width()) // 2
+    popup.move(max(screen.left(), min(x, screen.right() + 1 - popup.width())),
+               max(screen.top(), y))
+    popup.show()
+
+
+class _GuildPicker(DropDownToolButton):
+    chosen = Signal(object)
+
+    def __init__(self, editor, parent):
+        super().__init__(parent)
+        self.editor = editor
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setFixedSize(82, 56)
+        self.setIconSize(QSize(42, 42))
+        self.setAccessibleName(editor._t('公会'))
+        editor._tooltip(self, editor._t('未指定公会'))
+        panel = FlyoutViewBase()
+        self.popup = Flyout(panel, self, isDeleteOnClose=False)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(8, 8, 8, 8)
+        self.choices = ListWidget(panel)
+        self.choices.setAccessibleName(editor._t('公会'))
+        self.choices.setViewMode(QListView.IconMode)
+        self.choices.setMovement(QListView.Static)
+        self.choices.setResizeMode(QListView.Adjust)
+        self.choices.setGridSize(QSize(60, 60))
+        self.choices.setIconSize(QSize(44, 44))
+        self.choices.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        layout.addWidget(self.choices)
+        self.clicked.connect(self._open)
+        self.choices.itemClicked.connect(self._choose)
+        self.choices.itemActivated.connect(self._choose)
+
+    def _option(self, key):
+        if key is None:
+            return FIF.REMOVE.icon(), self.editor._t('未指定公会')
+        guilds = self.editor.catalog.communities if self.editor.catalog else {}
+        if isinstance(key, str) and key in guilds:
+            icon = self.editor._icon(guilds[key])
+            return (FIF.FLAG.icon() if icon.isNull() else icon), key
+        return FIF.QUESTION.icon(), self.editor._t('[索引缺失] {p0}', p0=key)
+
+    def refresh(self):
+        self.popup.close()
+        icon, label = self._option(self.editor.document.community)
+        self.setIcon(icon)
+        self.setToolTip(label)
+        self.setAccessibleDescription(label)
+
+    def _open(self):
+        self.editor._ensure_initialized()
+        guilds = self.editor.catalog.communities if self.editor.catalog else {}
+        keys = [None, *guilds]
+        current = self.editor.document.community
+        if current not in keys:
+            keys.append(current)
+        self.choices.clear()
+        cell = self.choices.gridSize()
+        for key in keys:
+            icon, label = self._option(key)
+            item = QListWidgetItem(icon, '', self.choices)
+            item.setSizeHint(cell - QSize(4, 4))
+            item.setData(Qt.UserRole, key)
+            item.setData(Qt.AccessibleTextRole, label)
+            item.setToolTip(label)
+        self.choices.setCurrentRow(keys.index(current))
+        cols = min(5, len(keys))
+        rows = min(5, (len(keys) + cols - 1) // cols)
+        self.choices.setFixedSize(cols * cell.width() + 12, rows * cell.height() + 8)
+        _show_picker_popup(self, self.popup)
+        self.choices.scrollToItem(self.choices.currentItem())
+        self.choices.setFocus()
+
+    def _choose(self, item):
+        if self.popup.isVisible():
+            key = item.data(Qt.UserRole)
+            self.popup.close()
+            self.chosen.emit(key)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Down):
             self.click()
             event.accept()
         else:
@@ -1795,6 +2021,119 @@ class _PositionBoard(QWidget):
                 self.update()
                 return
         super().keyPressEvent(event)
+
+
+class _SupportFilters(QWidget):
+    def __init__(self, editor, parent):
+        super().__init__(parent)
+        self.editor = editor
+        self._t = editor._t
+        self.inputs = {}
+        self.setAccessibleName(self._t('助战筛选'))
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(4)
+        grid.addWidget(BodyLabel(self.accessibleName(), self), 0, 0, 1, 5)
+        self.reset_button = TransparentPushButton(self._t('恢复默认'), self)
+        self.reset_button.clicked.connect(self._reset)
+        grid.addWidget(self.reset_button, 0, 5, Qt.AlignRight)
+        labels = (self._t('角色等级'), self._t('宝具等级'), self._t('技能等级'),
+                  self._t('攻击力'), self._t('生命值'))
+        validator = QRegularExpressionValidator(QRegularExpression('[0-9]*'), self)
+        for col, (key, title) in enumerate(zip(_SUPPORT_STATS, labels)):
+            field = LineEdit(self)
+            field.setValidator(validator)
+            field.setClearButtonEnabled(True)
+            field.setPlaceholderText(self._t('不限'))
+            field.setAccessibleName(f"{title} · {key}")
+            field.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            field.setMinimumWidth(52)
+            field.textChanged.connect(lambda text, k=key: self._number_changed(k, text))
+            self.inputs[key] = field
+            label = CaptionLabel(title, self)
+            label.setBuddy(field)
+            label.setWordWrap(True)
+            grid.addWidget(label, 1, col)
+            grid.addWidget(field, 2, col)
+            grid.setColumnStretch(col, 1)
+        self.mode = ComboBox(self)
+        self.mode.setMinimumWidth(128)
+        self.mode.setMinimumHeight(self.inputs["Level"].minimumHeight())
+        self.mode.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.mode.setAccessibleName(self._t('选择模式'))
+        self.mode.addItem(self._t('默认（best）'), userData=None)
+        self.mode.addItem(self._t('综合选择（best）'), userData="best")
+        self.mode.addItem(self._t('按首项选择（first）'), userData="first")
+        self.mode.currentIndexChanged.connect(lambda i: self._apply({"select_mode": self.mode.itemData(i)}))
+        mode_label = CaptionLabel(self.mode.accessibleName(), self)
+        mode_label.setBuddy(self.mode)
+        grid.addWidget(mode_label, 1, 5)
+        grid.addWidget(self.mode, 2, 5)
+        grid.setColumnStretch(5, 2)
+        self.seed_note = CaptionLabel(self)
+        self.seed_note.setWordWrap(True)
+        grid.addWidget(self.seed_note, 3, 0, 1, 6)
+
+    def _member(self):
+        document = self.editor.document
+        return document.get_slot(document.support_slot) if document.support_slot is not None else {}
+
+    def refresh(self):
+        member = self._member()
+        self.setEnabled(bool(member))
+        self.setToolTip('' if member else self._t('请先指定助战槽位。'))
+        for key, field in self.inputs.items():
+            value = member.get(key, "")
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            if field.text() != text:
+                with QSignalBlocker(field):
+                    field.setText(text)
+        with QSignalBlocker(self.mode):
+            if self.mode.dropMenu is not None:
+                self.mode._closeComboMenu()
+            if self.mode.count() > 3:
+                self.mode.removeItem(3)
+            mode = member.get("select_mode")
+            if "select_mode" in member and mode not in ("best", "first"):
+                self.mode.addItem(self._t('原值：{p0}', p0=json.dumps(mode, ensure_ascii=False)), userData=mode)
+                self.mode.setCurrentIndex(3)
+            else:
+                self.mode.setCurrentIndex(self.mode.findData(mode))
+        seeds = [f"{k}={member[k]}" for k in _SEED_STATS if k in member]
+        self.seed_note.setText(self._t('已有种子筛选：{p0}', p0=", ".join(seeds)) if seeds else '')
+        self.seed_note.setVisible(bool(seeds))
+        self.reset_button.setEnabled(any(key in member for key in _SUPPORT_FILTER_KEYS))
+
+    def _reset(self):
+        self._apply(dict.fromkeys(_SUPPORT_FILTER_KEYS))
+
+    def _number_changed(self, key, text):
+        if not self.isEnabled():
+            return
+        try:
+            value = int(text) if text else None
+        except ValueError:
+            self.refresh()
+            self.editor.status_label.setText(self._t('{p0} 请填写非负整数，或留空。', p0=key))
+            return
+        member = self._member()
+        previous = member.get(key)
+        if (value is None and key not in member) or (type(previous) is int and previous == value):
+            return
+        self._apply({key: value})
+
+    def _apply(self, edits):
+        if not self.isEnabled():
+            return
+        try:
+            self.editor._assert_scope()
+            self.editor.document.set_support_filters(edits)
+        except ValidationError as error:
+            self.editor.status_label.setText(str(error))
+        else:
+            self.editor._mark_dirty()
+        self.refresh()
 
 
 class _FormationDialog(MessageBoxBase):
@@ -2281,6 +2620,23 @@ class ConfigEditorWidget(QWidget):
         note.setWordWrap(True)
         team.addWidget(note)
         self.team_fold.toggled.connect(note.setVisible)
+        self.team_footer = QWidget(self.team_card)
+        footer = QHBoxLayout(self.team_footer)
+        footer.setContentsMargins(0, 4, 0, 0)
+        footer.setSpacing(24)
+        guild = QVBoxLayout()
+        self.guild_picker = _GuildPicker(self, self.team_footer)
+        self.guild_picker.chosen.connect(self._community_changed)
+        guild_label = BodyLabel(self._t('公会'), self.team_footer)
+        guild_label.setBuddy(self.guild_picker)
+        guild.addWidget(guild_label)
+        guild.addWidget(self.guild_picker)
+        guild.addStretch(1)
+        footer.addLayout(guild)
+        self.support_filters = _SupportFilters(self, self.team_footer)
+        footer.addWidget(self.support_filters, 1, Qt.AlignTop)
+        team.addWidget(self.team_footer)
+        self.team_fold.toggled.connect(self.team_footer.setVisible)
         self.combat_card = _CombatEditor(self)
         self.combat_card.setMaximumWidth(1080)
         sections.addWidget(self.combat_card)
@@ -2358,14 +2714,7 @@ class ConfigEditorWidget(QWidget):
         popup = picker.menu
         screen = button.screen().availableGeometry()
         popup.view.setFixedSize(min(550, screen.width() - 30), min(420, screen.height() // 2))
-        popup.adjustSize()
-        top = button.mapToGlobal(QPoint(0, 0))
-        below = top.y() + button.height()
-        y = below if below + popup.height() <= screen.bottom() + 1 else top.y() - popup.height()
-        x = top.x() + (button.width() - popup.width()) // 2
-        popup.move(max(screen.left(), min(x, screen.right() + 1 - popup.width())),
-                   max(screen.top(), y))
-        popup.show()
+        _show_picker_popup(button, popup)
         picker.search.setFocus()
 
     def _option_label(self, option):
@@ -2484,6 +2833,17 @@ class ConfigEditorWidget(QWidget):
         option = self.catalog.find_ar(key) if self.catalog else None
         return option or AROption(key, indexed=False)
 
+    def _community_changed(self, key):
+        if key == self.document.community:
+            return
+        try:
+            self._assert_scope()
+            self.document.set_community(key)
+            self._changed()
+        except ValidationError as error:
+            self.status_label.setText(str(error))
+            self._sync_ui()
+
     def _sync_ui(self):
         self._updating = True
         try:
@@ -2528,6 +2888,8 @@ class ConfigEditorWidget(QWidget):
                 row.remove_button.setEnabled(info is not None and not self._scope_blocked)
             self.team_card.setEnabled(not self._scope_blocked and self.data_dir is not None)
             self.combat_card.setEnabled(self.team_card.isEnabled())
+            self.guild_picker.refresh()
+            self.support_filters.refresh()
             self.combat_card.refresh()
             self._refresh_file_label()
         finally:
@@ -2918,6 +3280,8 @@ class ConfigEditorWidget(QWidget):
             return False
 
     def _clear_picker_state(self):
+        self.guild_picker.popup.close()
+        self.guild_picker.choices.clear()
         for row in self.rows:
             for button in (row.character_combo, row.ar_combo):
                 picker = button.picker
