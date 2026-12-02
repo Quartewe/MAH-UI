@@ -1062,16 +1062,17 @@ def test_host_localizes_navigation_editor_controls_and_dynamic_text(
     widget, plugin, manager, context = localized_editor
     table = plugin.meta.i18n[context.language_code]
     title = {
-        "zh_cn": "配置编辑器", "zh_tw": "配置編輯器",
-        "en_us": "Config Editor", "ja_jp": "設定エディター",
+        "zh_cn": "作战配置", "zh_tw": "作戰配置",
+        "en_us": "Combat Config", "ja_jp": "戦闘設定",
     }[context.language_code]
     assert plugin.meta.name == title == widget.windowTitle()
     assert plugin.meta.description == table["编辑队伍、初始站位和作战回合"]
     assert manager.pop_pending_nav_entries() == [(plugin.meta.plugin_id, plugin)]
-    assert context.tr("$配置编辑器", plugin.meta.i18n) == title
+    assert context.tr("$作战配置", plugin.meta.i18n) == title
     for source, translated in table.items():
         assert context.tr("$" + source, plugin.meta.i18n) == translated, source
     toolbar = widget.layout().itemAt(0).layout()
+    assert toolbar.itemAt(0).widget().text() == title
     widgets = (toolbar.itemAt(index).widget() for index in range(toolbar.count()))
     buttons = [item for item in widgets if isinstance(item, fluent.PushButton)]
     assert [button.text() for button in buttons] == [
@@ -1228,12 +1229,12 @@ def test_production_resolver_maps_hong_kong_to_traditional(editor_module):
     with isolated_host_loader():
         from app.core.plugins.i18n import resolve_plugin_i18n_text
         assert resolve_plugin_i18n_text(
-            "$配置编辑器", editor_module._PLUGIN_I18N, language_code="zh-HK",
-        ) == "配置編輯器"
+            "$作战配置", editor_module._PLUGIN_I18N, language_code="zh-HK",
+        ) == "作戰配置"
 
 
 def test_editor_without_host_keeps_simplified_chinese(editor, editor_module):
-    assert editor.windowTitle() == "配置编辑器"
+    assert editor.windowTitle() == "作战配置"
     assert editor.file_label.text() == "新配置（尚未保存）"
     assert editor.resource_label.text() == "当前资源：4 个角色卡面，2 张 AR"
     with pytest.raises(editor_module.ValidationError) as error:

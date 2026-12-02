@@ -1099,7 +1099,7 @@ _PLUGIN_I18N = {
         "资源索引 {p0} 格式错误：顶层必须是 JSON 对象。": "資源索引 {p0} 格式錯誤：最上層必須是 JSON 物件。",
         "资源目录不存在或不是文件夹：{p0}": "資源目錄不存在或不是資料夾：{p0}",
         "缺少必需的资源索引：{p0}（{p1}）。请检查当前资源包。": "缺少必要的資源索引：{p0}（{p1}）。請檢查目前的資源包。",
-        "配置编辑器": "配置編輯器",
+        "作战配置": "作戰配置",
         "新建": "新增",
         "导入": "匯入",
         "保存": "儲存",
@@ -1299,7 +1299,7 @@ _PLUGIN_I18N = {
         "资源索引 {p0} 格式错误：顶层必须是 JSON 对象。": "Invalid resource index {p0}: the top level must be a JSON object.",
         "资源目录不存在或不是文件夹：{p0}": "The resource directory does not exist or is not a folder: {p0}",
         "缺少必需的资源索引：{p0}（{p1}）。请检查当前资源包。": "Required resource index missing: {p0} ({p1}). Check the current resource pack.",
-        "配置编辑器": "Config Editor",
+        "作战配置": "Combat Config",
         "新建": "New",
         "导入": "Import",
         "保存": "Save",
@@ -1499,7 +1499,7 @@ _PLUGIN_I18N = {
         "资源索引 {p0} 格式错误：顶层必须是 JSON 对象。": "リソースインデックス {p0} の形式が不正です。最上位は JSON オブジェクトである必要があります。",
         "资源目录不存在或不是文件夹：{p0}": "リソースのパスが存在しないか、フォルダーではありません：{p0}",
         "缺少必需的资源索引：{p0}（{p1}）。请检查当前资源包。": "必要なリソースインデックスがありません：{p0}（{p1}）。現在のリソースパックを確認してください。",
-        "配置编辑器": "設定エディター",
+        "作战配置": "戦闘設定",
         "新建": "新規",
         "导入": "インポート",
         "保存": "保存",
@@ -2495,7 +2495,7 @@ class ConfigEditorWidget(QWidget):
         super().__init__(parent)
         self._t = _make_translator(context)
         self.setObjectName('mah_config_editor')
-        self.setWindowTitle(self._t('配置编辑器'))
+        self.setWindowTitle(self._t('作战配置'))
         self.context = context
         self.document = ConfigDocument.new(translate=self._t)
         self.catalog = None
@@ -2514,7 +2514,7 @@ class ConfigEditorWidget(QWidget):
         layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(10)
         toolbar = QHBoxLayout()
-        toolbar.addWidget(SubtitleLabel(self._t('配置编辑器'), self))
+        toolbar.addWidget(SubtitleLabel(self._t('作战配置'), self))
         toolbar.addStretch(1)
         for text, callback, primary in (
             (self._t('新建'), self.new_document, False),
@@ -3376,7 +3376,7 @@ def create_plugin():
 
     class ConfigEditorPlugin(PluginBase):
         meta = PluginMeta(
-            plugin_id='mah.config_editor', name='$配置编辑器', version=__version__,
+            plugin_id='mah.config_editor', name='$作战配置', version=__version__,
             description='$编辑队伍、初始站位和作战回合',
             icon='EDIT', i18n=_PLUGIN_I18N,
         )
