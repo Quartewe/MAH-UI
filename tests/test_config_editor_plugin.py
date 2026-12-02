@@ -23,7 +23,7 @@ import pytest
 from PySide6.QtCore import QObject, QPoint, QPointF, QTimer, Qt, Signal
 from PySide6.QtGui import QCloseEvent, QColor, QImage, QPalette, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 import qfluentwidgets as fluent
 
 
@@ -946,7 +946,7 @@ def localized_editor(request, qt_app, resources, tmp_path, monkeypatch):
 
 
 def test_host_localizes_navigation_editor_controls_and_dynamic_text(
-        localized_editor, battle_config):
+        localized_editor, battle_config, monkeypatch):
     widget, plugin, manager, context = localized_editor
     table = plugin.meta.i18n[context.language_code]
     title = {
@@ -959,10 +959,14 @@ def test_host_localizes_navigation_editor_controls_and_dynamic_text(
     assert context.tr("$配置编辑器", plugin.meta.i18n) == title
     for source, translated in table.items():
         assert context.tr("$" + source, plugin.meta.i18n) == translated, source
-    texts = {button.text() for button in widget.findChildren(fluent.PushButton)}
-    assert {table[key] for key in ("新建", "打开配置", "保存", "另存为", "重命名")} <= texts
-    save = next(button for button in widget.findChildren(fluent.PushButton)
-                if button.text() == table["保存"])
+    toolbar = widget.layout().itemAt(0).layout()
+    widgets = (toolbar.itemAt(index).widget() for index in range(toolbar.count()))
+    buttons = [item for item in widgets if isinstance(item, fluent.PushButton)]
+    assert [button.text() for button in buttons] == [
+        table[key] for key in ("新建", "导入", "另存为", "重命名", "保存")
+    ]
+    save = buttons[-1]
+    assert isinstance(save, fluent.PrimaryPushButton)
     assert save.toolTip() == table["保存当前配置（Ctrl+S）"]
     assert widget.config_search.placeholderText() == table["筛选配置名称"]
     assert widget.rows[0].up_button.toolTip() == table["上移一位"]
@@ -975,7 +979,10 @@ def test_host_localizes_navigation_editor_controls_and_dynamic_text(
     assert all(row.ar_combo.accessibleName() == empty_ar for row in widget.rows)
     widget._prepare_picker(widget.rows[0].ar_combo)
     assert widget.rows[0].ar_combo.picker.choices.item(0).text() == empty_ar
-    load_editor_data(widget, battle_config)
+    source = write_config(widget.data_dir / "team.json", battle_config)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(source), ""))
+    buttons[1].click()
+    assert widget.document.source_path == source
     assert [row.role_label.text() for row in widget.rows] == [
         table[key] for key in ("队长", "队员", "队员", "助战", "候补", "候补")
     ]

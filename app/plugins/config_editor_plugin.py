@@ -817,7 +817,7 @@ _PLUGIN_I18N = {
         "缺少必需的资源索引：{p0}（{p1}）。请检查当前资源包。": "缺少必要的資源索引：{p0}（{p1}）。請檢查目前的資源包。",
         "配置编辑器": "配置編輯器",
         "新建": "新增",
-        "打开配置": "開啟配置",
+        "导入": "匯入",
         "保存": "儲存",
         "另存为": "另存新檔",
         "重命名": "重新命名",
@@ -959,7 +959,7 @@ _PLUGIN_I18N = {
         "缺少必需的资源索引：{p0}（{p1}）。请检查当前资源包。": "Required resource index missing: {p0} ({p1}). Check the current resource pack.",
         "配置编辑器": "Config Editor",
         "新建": "New",
-        "打开配置": "Open Config",
+        "导入": "Import",
         "保存": "Save",
         "另存为": "Save As",
         "重命名": "Rename",
@@ -1101,7 +1101,7 @@ _PLUGIN_I18N = {
         "缺少必需的资源索引：{p0}（{p1}）。请检查当前资源包。": "必要なリソースインデックスがありません：{p0}（{p1}）。現在のリソースパックを確認してください。",
         "配置编辑器": "設定エディター",
         "新建": "新規",
-        "打开配置": "設定を開く",
+        "导入": "インポート",
         "保存": "保存",
         "另存为": "名前を付けて保存",
         "重命名": "名前の変更",
@@ -1235,9 +1235,11 @@ class ConfigEditorWidget(QWidget):
         toolbar.addWidget(SubtitleLabel(self._t('配置编辑器'), self))
         toolbar.addStretch(1)
         for text, callback, primary in (
-            (self._t('新建'), self.new_document, False), (self._t('打开配置'), self._open_clicked, False),
-            (self._t('保存'), self._save_clicked, True), (self._t('另存为'), self._save_as_clicked, False),
+            (self._t('新建'), self.new_document, False),
+            (self._t('导入'), self._open_clicked, False),
+            (self._t('另存为'), self._save_as_clicked, False),
             (self._t('重命名'), self._rename_clicked, False),
+            (self._t('保存'), self._save_clicked, True),
         ):
             button = (PrimaryPushButton if primary else PushButton)(text, self)
             button.clicked.connect(lambda _checked=False, cb=callback: cb())
