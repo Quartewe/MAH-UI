@@ -493,3 +493,5 @@ app/plugins
 
 # Optional local translation API token
 .llm.txt
+
+docs/prototypes/
